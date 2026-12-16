@@ -69,18 +69,76 @@ export function saveGitConfig(cfg: GitRepoSyncConfig): void {
 }
 
 export function parseImportedJson(rawText: string, current: AppStore): AppStore {
-  const parsed = JSON.parse(rawText) as Partial<AppStore>;
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.records)) {
-    throw new Error('Arquivo JSON inválido: campo "records" não encontrado.');
+  const parsed = JSON.parse(rawText) as Record<string, unknown> | unknown[];
+
+  let rawRecords: unknown[] | null = null;
+  let updatedAt = new Date().toISOString();
+  let schedules: AppStore['schedules'] = [];
+  let confirmations: AppStore['confirmations'] = [];
+  let documents: AppStore['documents'] = [];
+  let deletedIds: AppStore['deletedIds'] = {};
+
+  if (Array.isArray(parsed)) {
+    rawRecords = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    if (Array.isArray(parsed.records)) {
+      rawRecords = parsed.records;
+    } else if (Array.isArray(parsed.registros)) {
+      rawRecords = parsed.registros;
+    }
+
+    if (typeof parsed.updatedAt === 'string') {
+      updatedAt = parsed.updatedAt;
+    } else if (typeof parsed.exportadoEm === 'string') {
+      updatedAt = parsed.exportadoEm;
+    }
+
+    if (Array.isArray(parsed.schedules)) schedules = parsed.schedules as AppStore['schedules'];
+    else if (Array.isArray(parsed.rotinas)) schedules = parsed.rotinas as AppStore['schedules'];
+
+    if (Array.isArray(parsed.confirmations)) confirmations = parsed.confirmations as AppStore['confirmations'];
+    else if (Array.isArray(parsed.confirmacoes)) confirmations = parsed.confirmacoes as AppStore['confirmations'];
+
+    if (Array.isArray(parsed.documents)) documents = parsed.documents as AppStore['documents'];
+    else if (Array.isArray(parsed.documentos)) documents = parsed.documentos as AppStore['documents'];
+
+    if (parsed.deletedIds && typeof parsed.deletedIds === 'object') {
+      deletedIds = parsed.deletedIds as AppStore['deletedIds'];
+    }
   }
+
+  if (!rawRecords) {
+    throw new Error('Arquivo JSON inválido: campo "records" ou "registros" não encontrado.');
+  }
+
+  const normalizedRecords = rawRecords
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const rawAt = typeof item.at === 'string' ? item.at : updatedAt;
+      // Normaliza datas locais "YYYY-MM-DDTHH:MM" (legado) para ISO com fuso America/Fortaleza (-03:00)
+      const normalizedAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(rawAt)
+        ? `${rawAt}:00-03:00`
+        : rawAt;
+      return {
+        id: typeof item.id === 'string' && item.id ? item.id : `imp_${Math.random().toString(36).slice(2, 10)}`,
+        kind: item.kind as AppStore['records'][number]['kind'],
+        at: normalizedAt,
+        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : updatedAt,
+        data:
+          item.data && typeof item.data === 'object'
+            ? (item.data as Record<string, string>)
+            : {},
+      };
+    });
+
   const incoming: AppStore = {
     version: 1,
-    updatedAt: parsed.updatedAt || new Date().toISOString(),
-    records: parsed.records,
-    schedules: Array.isArray(parsed.schedules) ? parsed.schedules : [],
-    confirmations: Array.isArray(parsed.confirmations) ? parsed.confirmations : [],
-    documents: Array.isArray(parsed.documents) ? parsed.documents : [],
-    deletedIds: parsed.deletedIds && typeof parsed.deletedIds === 'object' ? parsed.deletedIds : {},
+    updatedAt,
+    records: normalizedRecords,
+    schedules,
+    confirmations,
+    documents,
+    deletedIds,
   };
   return mergeStores(current, incoming);
 }

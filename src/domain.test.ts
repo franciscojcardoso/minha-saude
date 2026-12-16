@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseImportedJson } from './storage';
 import {
   categories,
   inPeriod,
@@ -98,5 +99,23 @@ describe('regras de registros', () => {
     expect(rebuilt.records.map((r) => r.id)).toEqual(['r2', 'r1']);
     expect(rebuilt.schedules).toHaveLength(1);
     expect(rebuilt.deletedIds).toEqual({ old_1: '2026-12-02T00:00:00Z' });
+  });
+
+  it('importa JSON legado com chaves "registros" e "exportadoEm"', () => {
+    const legacyJson = JSON.stringify({
+      exportadoEm: '2026-12-16T15:00:00.000Z',
+      registros: [
+        {
+          id: 'leg_1',
+          kind: 'glucose',
+          at: '2026-12-15T07:00',
+          data: { value: '102', context: 'Em jejum' },
+        },
+      ],
+    });
+    const merged = parseImportedJson(legacyJson, createEmptyStore());
+    expect(merged.records).toHaveLength(1);
+    expect(merged.records[0].id).toBe('leg_1');
+    expect(merged.records[0].at).toBe('2026-12-15T07:00:00-03:00');
   });
 });
