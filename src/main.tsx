@@ -1,58 +1,97 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  ActionIcon,
+  Alert,
+  AppShell,
+  Badge,
+  Box,
+  Burger,
+  Button,
+  Card,
+  Container,
+  Divider,
+  Group,
+  MantineProvider,
+  Modal,
+  NavLink,
+  Paper,
+  PasswordInput,
+  Progress,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+  Textarea,
+  TextInput,
+  ThemeIcon,
+  Title,
+  Tooltip,
+} from '@mantine/core';
+import { useDisclosure } from '@mantine/hooks';
+import {
   Activity,
-  LayoutDashboard,
-  Droplet,
-  HeartPulse,
-  CalendarDays,
-  FlaskConical,
-  Footprints,
-  Pill,
-  Moon,
-  FolderOpen,
-  ClipboardList,
-  Plus,
-  Menu,
-  X,
-  RefreshCw,
-  Download,
-  Upload,
-  Cloud,
   Bell,
-  CheckCircle2,
+  CalendarDays,
   CalendarPlus,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Clock,
+  Cloud,
+  Download,
+  Droplet,
+  FlaskConical,
+  FolderOpen,
+  Footprints,
+  HeartPulse,
+  LayoutDashboard,
+  Moon,
+  Pencil,
+  Pill,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   categories,
-  kinds,
-  describe,
-  inPeriod,
-  newId,
+  confirmDoseAtomic,
   createEmptyStore,
+  describe,
+  generateIcsForSchedules,
+  getDailyDoseStatuses,
   getFortalezaDateKey,
   getFortalezaHHMM,
+  getOverdueDosesCount,
+  inPeriod,
+  kinds,
   makeConfirmationKey,
-  confirmDoseAtomic,
-  generateIcsForSchedules,
-  type Kind,
-  type RecordItem,
-  type MedicationSchedule,
-  type HealthDocument,
+  newId,
+  undoConfirmDoseAtomic,
   type AppStore,
+  type DailyDoseItem,
+  type HealthDocument,
+  type Kind,
+  type MedicationSchedule,
+  type RecordItem,
 } from './domain';
 import {
-  loadLocalStore,
-  saveLocalStore,
   loadGitConfig,
-  saveGitConfig,
-  syncWithGitRepo,
+  loadLocalStore,
   parseImportedJson,
+  saveGitConfig,
+  saveLocalStore,
+  syncWithGitRepo,
   type GitRepoSyncConfig,
 } from './storage';
+import { theme } from './theme';
 import './style.css';
 
-const icons = {
+const icons: Record<Kind, React.ComponentType<{ size?: number }>> = {
   glucose: Droplet,
   pressure: HeartPulse,
   appointment: CalendarDays,
@@ -60,6 +99,16 @@ const icons = {
   exercise: Footprints,
   medication: Pill,
   wellbeing: Moon,
+};
+
+const kindColors: Record<Kind, string> = {
+  glucose: 'teal',
+  pressure: 'blue',
+  appointment: 'violet',
+  exam: 'indigo',
+  exercise: 'green',
+  medication: 'pink',
+  wellbeing: 'grape',
 };
 
 type View = Kind | 'dashboard' | 'documents' | 'history' | 'sync';
@@ -85,6 +134,24 @@ function downloadFile(filename: string, content: string, mime = 'application/jso
   URL.revokeObjectURL(url);
 }
 
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatDateKeyLong(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0));
+  return dt.toLocaleDateString('pt-BR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 function App() {
   const [store, setStore] = useState<AppStore>(() => createEmptyStore());
   const [gitCfg, setGitCfg] = useState<GitRepoSyncConfig>(() => loadGitConfig());
@@ -92,11 +159,15 @@ function App() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
-  const [menu, setMenu] = useState(false);
+  const [navOpened, { toggle: toggleNav, close: closeNav }] = useDisclosure(false);
+
+  // Data selecionada na Agenda de Medicamentos
+  const [agendaDateKey, setAgendaDateKey] = useState(() => getFortalezaDateKey());
+  const [nowTick, setNowTick] = useState(() => new Date());
 
   // Filtros
   const [query, setQuery] = useState('');
-  const [period, setPeriod] = useState(0);
+  const [period, setPeriod] = useState('0');
   const [filter, setFilter] = useState('all');
 
   // Modal de Registro de Saúde
@@ -124,11 +195,15 @@ function App() {
   const notifiedKeysRef = useRef<Set<string>>(new Set());
   const syncTimerRef = useRef<number | null>(null);
 
-  // Carrega dados locais do IndexedDB ao iniciar (com migração automática do localStorage)
+  // Atualiza relógio a cada 30s para manter estados "Sem confirmação" sempre precisos
   useEffect(() => {
-    void loadLocalStore().then((loaded) => {
-      setStore(loaded);
-    });
+    const id = window.setInterval(() => setNowTick(new Date()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Carrega dados locais do IndexedDB ao iniciar
+  useEffect(() => {
+    void loadLocalStore().then((loaded) => setStore(loaded));
   }, []);
 
   const persist = useCallback(
@@ -186,7 +261,7 @@ function App() {
     return () => window.removeEventListener('focus', onFocus);
   }, [gitCfg.token, gitCfg.owner, gitCfg.repo, handleManualSync]);
 
-  // Lembretes locais (Notification API) em America/Fortaleza enquanto o painel estiver aberto
+  // Lembretes locais (Notification API) em America/Fortaleza
   useEffect(() => {
     const checkReminders = () => {
       if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
@@ -237,7 +312,7 @@ function App() {
     nextRecords.sort((a, b) => b.at.localeCompare(a.at));
     persist({ ...store, updatedAt: iso, records: nextRecords });
     setOpen(false);
-    setMessage('Registro salvo em JSON.');
+    setMessage('Registro salvo com sucesso.');
   };
 
   const removeRecord = (r: RecordItem) => {
@@ -303,15 +378,21 @@ function App() {
     });
   };
 
-  const handleConfirmDose = (s: MedicationSchedule, time: string) => {
-    const today = getFortalezaDateKey();
-    const next = confirmDoseAtomic(store, s, today, time);
+  const handleConfirmDose = (item: DailyDoseItem) => {
+    const next = confirmDoseAtomic(store, item.schedule, item.dateKey, item.time);
     if (next === store) {
       setMessage('Esta tomada já estava confirmada.');
       return;
     }
     persist(next);
-    setMessage(`Tomada de ${s.name} (${time}) confirmada e registrada no histórico.`);
+    setMessage(`Tomada de ${item.schedule.name} (${item.time}) confirmada.`);
+  };
+
+  const handleUndoDose = (item: DailyDoseItem) => {
+    const next = undoConfirmDoseAtomic(store, item.schedule.id, item.dateKey, item.time);
+    if (next === store) return;
+    persist(next);
+    setMessage(`Confirmação de ${item.schedule.name} (${item.time}) desfeita.`);
   };
 
   const saveDocument = (e: React.FormEvent) => {
@@ -330,7 +411,7 @@ function App() {
     setDocOpen(false);
     setDocTitle('');
     setDocSummary('');
-    setMessage('Documento salvo em JSON.');
+    setMessage('Documento salvo.');
   };
 
   const removeDocument = (d: HealthDocument) => {
@@ -374,18 +455,19 @@ function App() {
   };
 
   const records = store.records;
+  const periodNum = Number(period) || 0;
   const selected = useMemo(
     () =>
       records.filter(
         (r) =>
           (view === 'history' || r.kind === view) &&
           (filter === 'all' || r.kind === filter) &&
-          inPeriod(r.at, period) &&
+          inPeriod(r.at, periodNum) &&
           `${describe(r)} ${r.data.notes ?? ''} ${new Date(r.at).toLocaleString('pt-BR')}`
             .toLowerCase()
             .includes(query.toLowerCase())
       ),
-    [records, view, filter, period, query]
+    [records, view, filter, periodNum, query]
   );
 
   const latest = (kind: Kind) => records.find((r) => r.kind === kind);
@@ -396,22 +478,16 @@ function App() {
     (r) => r.kind === 'exercise' && new Date(r.at) >= week && new Date(r.at) <= new Date()
   );
 
-  const todayKey = getFortalezaDateKey();
-  const todayDoses = useMemo(() => {
-    const list: { schedule: MedicationSchedule; time: string; confirmed: boolean }[] = [];
-    for (const s of store.schedules) {
-      if (!s.active) continue;
-      for (const t of s.times) {
-        const key = makeConfirmationKey(s.id, todayKey, t);
-        list.push({
-          schedule: s,
-          time: t,
-          confirmed: store.confirmations.some((c) => c.id === key),
-        });
-      }
-    }
-    return list.sort((a, b) => a.time.localeCompare(b.time));
-  }, [store.schedules, store.confirmations, todayKey]);
+  const todayKey = getFortalezaDateKey(nowTick);
+  const overdueCount = useMemo(() => getOverdueDosesCount(store, nowTick), [store, nowTick]);
+  const agendaDoses = useMemo(
+    () => getDailyDoseStatuses(store, agendaDateKey, nowTick),
+    [store, agendaDateKey, nowTick]
+  );
+  const confirmedAgendaCount = agendaDoses.filter((d) => d.status === 'confirmed').length;
+  const agendaProgress = agendaDoses.length
+    ? Math.round((confirmedAgendaCount / agendaDoses.length) * 100)
+    : 0;
 
   const glucoseSeries = useMemo(
     () =>
@@ -426,789 +502,1081 @@ function App() {
     [records]
   );
 
+  const navigate = (next: View) => {
+    setView(next);
+    setFilter('all');
+    if (next === 'medication') setAgendaDateKey(getFortalezaDateKey());
+    closeNav();
+  };
+
   return (
-    <>
-      <a className="skip" href="#content">
+    <MantineProvider theme={theme}>
+      <a className="skip-link" href="#content">
         Pular para o conteúdo
       </a>
-      <div className="layout">
-        <aside className={menu ? 'sidebar visible' : 'sidebar'}>
-          <div className="brand">
-            <span className="logo">
-              <Activity />
-            </span>
-            <div>
-              <strong>Minha Saúde</strong>
-              <small>IndexedDB + Git</small>
-            </div>
-            <button className="mobile icon" aria-label="Fechar menu" onClick={() => setMenu(false)}>
-              <X />
-            </button>
-          </div>
 
-          <nav aria-label="Navegação principal">
-            <button
-              className={view === 'dashboard' ? 'active' : ''}
-              onClick={() => {
-                setView('dashboard');
-                setMenu(false);
-              }}
-            >
-              <LayoutDashboard />
-              Visão geral
-            </button>
-            <div className="navheading">ACOMPANHAMENTO</div>
+      <AppShell
+        header={{ height: 60 }}
+        navbar={{ width: 256, breakpoint: 'sm', collapsed: { mobile: !navOpened } }}
+        padding="md"
+      >
+        <AppShell.Header>
+          <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+            <Group gap="sm" wrap="nowrap">
+              <Burger opened={navOpened} onClick={toggleNav} hiddenFrom="sm" size="sm" aria-label="Menu" />
+              <Group gap={6} wrap="nowrap">
+                <Text size="sm" c="dimmed" visibleFrom="xs">
+                  Minha Saúde
+                </Text>
+                <Text size="sm" c="dimmed" visibleFrom="xs">
+                  ›
+                </Text>
+                <Text size="sm" fw={600}>
+                  {viewLabel(view)}
+                </Text>
+              </Group>
+            </Group>
+
+            <Group gap="xs" wrap="nowrap">
+              <Button
+                variant="default"
+                size="sm"
+                leftSection={<RefreshCw size={15} />}
+                loading={syncing}
+                onClick={() => void handleManualSync()}
+              >
+                Sincronizar
+              </Button>
+              <Button size="sm" leftSection={<Plus size={16} />} onClick={() => showForm('glucose')}>
+                Novo registro
+              </Button>
+            </Group>
+          </Group>
+        </AppShell.Header>
+
+        <AppShell.Navbar p="md">
+          <AppShell.Section>
+            <Group gap="sm" mb="md" px={4}>
+              <ThemeIcon size={36} radius="md" variant="filled" color="saude">
+                <Activity size={20} />
+              </ThemeIcon>
+              <Box>
+                <Text fw={700} size="sm" lh={1.2}>
+                  Minha Saúde
+                </Text>
+                <Text size="xs" c="dimmed">
+                  IndexedDB + Git
+                </Text>
+              </Box>
+            </Group>
+          </AppShell.Section>
+
+          <AppShell.Section grow style={{ overflowY: 'auto' }}>
+            <NavLink
+              label="Visão geral"
+              leftSection={<LayoutDashboard size={17} />}
+              active={view === 'dashboard'}
+              onClick={() => navigate('dashboard')}
+              style={{ borderRadius: 8 }}
+            />
+
+            <Text size="xs" fw={600} c="dimmed" tt="uppercase" mt="md" mb={6} px={10}>
+              Acompanhamento
+            </Text>
             {kinds.map((k) => {
               const Icon = icons[k];
               return (
-                <button
+                <NavLink
                   key={k}
-                  className={view === k ? 'active' : ''}
-                  onClick={() => {
-                    setView(k);
-                    setFilter('all');
-                    setMenu(false);
-                  }}
-                >
-                  <Icon />
-                  {categories[k].label}
-                </button>
+                  label={categories[k].label}
+                  leftSection={<Icon size={17} />}
+                  rightSection={
+                    k === 'medication' && overdueCount > 0 ? (
+                      <Badge size="xs" color="yellow" variant="filled" circle>
+                        {overdueCount}
+                      </Badge>
+                    ) : undefined
+                  }
+                  active={view === k}
+                  onClick={() => navigate(k)}
+                  style={{ borderRadius: 8 }}
+                />
               );
             })}
-            <div className="navheading">ARQUIVOS E DADOS</div>
-            <button
-              className={view === 'documents' ? 'active' : ''}
-              onClick={() => {
-                setView('documents');
-                setMenu(false);
-              }}
-            >
-              <FolderOpen />
-              Documentos
-            </button>
-            <button
-              className={view === 'history' ? 'active' : ''}
-              onClick={() => {
-                setView('history');
-                setFilter('all');
-                setMenu(false);
-              }}
-            >
-              <ClipboardList />
-              Histórico completo
-            </button>
-            <button
-              className={view === 'sync' ? 'active' : ''}
-              onClick={() => {
-                setView('sync');
-                setMenu(false);
-              }}
-            >
-              <Cloud />
-              Sincronização Git
-            </button>
-          </nav>
 
-          <div className="sidebar-foot">
-            <strong>Sem login · IndexedDB + Git</strong>
-            <small>
-              {gitCfg.token ? `${gitCfg.owner}/${gitCfg.repo} (${gitCfg.branch})` : 'Modo local (IndexedDB)'}
-            </small>
-            <p>
-              Acompanhamento pessoal. Não substitui orientação médica, diagnóstico ou ajuste de
-              doses.
-            </p>
-          </div>
-        </aside>
+            <Text size="xs" fw={600} c="dimmed" tt="uppercase" mt="md" mb={6} px={10}>
+              Arquivos e dados
+            </Text>
+            <NavLink
+              label="Documentos"
+              leftSection={<FolderOpen size={17} />}
+              active={view === 'documents'}
+              onClick={() => navigate('documents')}
+              style={{ borderRadius: 8 }}
+            />
+            <NavLink
+              label="Histórico completo"
+              leftSection={<ClipboardList size={17} />}
+              active={view === 'history'}
+              onClick={() => navigate('history')}
+              style={{ borderRadius: 8 }}
+            />
+            <NavLink
+              label="Sincronização Git"
+              leftSection={<Cloud size={17} />}
+              active={view === 'sync'}
+              onClick={() => navigate('sync')}
+              style={{ borderRadius: 8 }}
+            />
+          </AppShell.Section>
 
-        {menu && <button className="overlay" aria-label="Fechar menu" onClick={() => setMenu(false)} />}
+          <AppShell.Section>
+            <Divider my="sm" />
+            <Box px={6}>
+              <Text size="xs" fw={600}>
+                {gitCfg.token ? `${gitCfg.owner}/${gitCfg.repo}` : 'Modo local (IndexedDB)'}
+              </Text>
+              <Text size="xs" c="dimmed" mt={4} lh={1.4}>
+                Acompanhamento pessoal. Não substitui orientação médica ou ajuste de doses.
+              </Text>
+            </Box>
+          </AppShell.Section>
+        </AppShell.Navbar>
 
-        <div className="main">
-          <header>
-            <button className="mobile icon" aria-label="Abrir menu" onClick={() => setMenu(true)}>
-              <Menu />
-            </button>
-            <div className="breadcrumb">
-              Minha Saúde <span>›</span> <strong>{viewLabel(view)}</strong>
-            </div>
-            <div className="header-actions">
-              <button className="secondary" disabled={syncing} onClick={() => void handleManualSync()}>
-                <RefreshCw size={17} /> {syncing ? 'Sincronizando…' : 'Sincronizar'}
-              </button>
-              <button onClick={() => showForm('glucose')}>
-                <Plus size={18} /> Novo registro
-              </button>
-            </div>
-          </header>
+        <AppShell.Main id="content">
+          <Container size="lg" px={{ base: 0, sm: 'xs' }}>
+            <Stack gap="md">
+              {error && (
+                <Alert color="red" variant="light" withCloseButton onClose={() => setError('')}>
+                  {error}
+                </Alert>
+              )}
+              {message && (
+                <Alert color="teal" variant="light" withCloseButton onClose={() => setMessage('')}>
+                  {message}
+                </Alert>
+              )}
 
-          <main id="content">
-            {error && (
-              <div className="alert" role="alert">
-                {error}
-                <button className="text-button" onClick={() => setError('')}>
-                  Fechar
-                </button>
-              </div>
-            )}
-            {message && (
-              <div className="notice" role="status">
-                {message}
-                <button className="text-button" onClick={() => setMessage('')}>
-                  Fechar
-                </button>
-              </div>
-            )}
+              {/* Banner de cobrança ativa de medicamentos (Heurística #1: Visibilidade do status) */}
+              {overdueCount > 0 && view !== 'medication' && (
+                <Paper
+                  withBorder
+                  radius="md"
+                  p="md"
+                  style={{
+                    backgroundColor: '#FFFBEB',
+                    borderColor: '#FDE68A',
+                  }}
+                >
+                  <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                    <Group gap="sm" wrap="nowrap">
+                      <ThemeIcon size={40} radius="md" color="yellow" variant="light">
+                        <Bell size={20} color="#B45309" />
+                      </ThemeIcon>
+                      <Box>
+                        <Text fw={700} size="sm" c="#78350F">
+                          {overdueCount === 1
+                            ? 'Você tem um horário de medicamento sem confirmação'
+                            : `Você tem ${overdueCount} horários de medicamentos sem confirmação`}
+                        </Text>
+                        <Text size="xs" c="#92400E">
+                          Abra a agenda para conferir e registrar se já tomou.
+                        </Text>
+                      </Box>
+                    </Group>
+                    <Button color="saude" size="sm" onClick={() => navigate('medication')}>
+                      Abrir agenda
+                    </Button>
+                  </Group>
+                </Paper>
+              )}
 
-            {view === 'dashboard' ? (
-              <>
-                <div className="page-title">
-                  <div>
-                    <p className="eyebrow">
-                      {new Date().toLocaleDateString('pt-BR', {
-                        weekday: 'long',
-                        day: 'numeric',
-                        month: 'long',
-                        year: 'numeric',
-                      })}
-                    </p>
-                    <h1>Cuide da sua saúde, todos os dias.</h1>
-                    <p>
-                      Seus registros salvos em JSON, prontos para sincronizar entre dispositivos sem
-                      precisar criar conta no Supabase.
-                    </p>
-                  </div>
-                  <button className="secondary" onClick={() => setView('sync')}>
-                    <Cloud size={17} /> Sincronizar dispositivos
-                  </button>
-                </div>
-
-                <div className="metrics">
-                  {(['glucose', 'pressure', 'exercise', 'appointment'] as Kind[]).map((k) => {
-                    const Icon = icons[k];
-                    const r = latest(k);
-                    return (
-                      <button className="metric card" key={k} onClick={() => setView(k)}>
-                        <span className={'metric-icon ' + k}>
-                          <Icon />
-                        </span>
-                        <span>
-                          <small>
-                            {k === 'glucose'
-                              ? 'Última glicemia'
-                              : k === 'pressure'
-                                ? 'Última pressão'
-                                : k === 'exercise'
-                                  ? 'Atividade na semana'
-                                  : 'Compromissos'}
-                          </small>
-                          <strong>
-                            {k === 'exercise'
-                              ? `${activities.reduce((s, x) => s + Number(x.data.duration || 0), 0)} min`
-                              : k === 'appointment'
-                                ? records.filter(
-                                    (x) =>
-                                      ['appointment', 'exam'].includes(x.kind) &&
-                                      ['Agendado', 'Pendente'].includes(x.data.status)
-                                  ).length
-                                : r
-                                  ? k === 'glucose'
-                                    ? `${r.data.value} mg/dL`
-                                    : `${r.data.systolic}/${r.data.diastolic} mmHg`
-                                  : 'Sem registros'}
-                          </strong>
-                          <small>
-                            {k === 'exercise'
-                              ? `${activities.length} atividades`
-                              : r
-                                ? new Date(r.at).toLocaleDateString('pt-BR')
-                                : 'Adicione seu primeiro registro'}
-                          </small>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {todayDoses.length > 0 && (
-                  <section className="card section">
-                    <div className="section-head">
-                      <div>
-                        <h2>Agenda de medicamentos hoje ({todayKey})</h2>
-                        <p>Fuso America/Fortaleza · ausência de confirmação não significa que não tomou.</p>
-                      </div>
-                      <button className="text-button" onClick={() => setView('medication')}>
-                        Gerenciar agenda →
-                      </button>
-                    </div>
-                    <div className="records">
-                      {todayDoses.map((d) => (
-                        <article className="record" key={`${d.schedule.id}-${d.time}`}>
-                          <span className="metric-icon medication">
-                            <Pill size={20} />
-                          </span>
-                          <div className="record-body">
-                            <strong>
-                              {d.time} · {d.schedule.name}
-                            </strong>
-                            <p>{d.schedule.dose || 'Dose conforme prescrição'}</p>
-                          </div>
-                          <div className="record-actions">
-                            {d.confirmed ? (
-                              <span style={{ color: '#00604f', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                                <CheckCircle2 size={18} /> Confirmado
-                              </span>
-                            ) : (
-                              <button onClick={() => handleConfirmDose(d.schedule, d.time)}>
-                                Confirmar tomada
-                              </button>
-                            )}
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {glucoseSeries.length >= 2 && (
-                  <section className="card section">
-                    <h2>Tendência recente de glicemia (mg/dL)</h2>
-                    <AccessibleSparkline points={glucoseSeries} unit="mg/dL" />
-                  </section>
-                )}
-
-                <section className="card section">
-                  <h2>Registro rápido</h2>
-                  <div className="quick">
-                    {(['glucose', 'pressure', 'exercise', 'medication'] as Kind[]).map((k) => (
-                      <button className="secondary" key={k} onClick={() => showForm(k)}>
-                        <Plus size={17} />
-                        {categories[k].label}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-
-                <section className="card section">
-                  <div className="section-head">
-                    <div>
-                      <h2>Últimos registros</h2>
-                      <p>Seu acompanhamento recente</p>
-                    </div>
-                    <button className="text-button" onClick={() => setView('history')}>
-                      Ver histórico →
-                    </button>
-                  </div>
-                  <RecordList items={records.slice(0, 5)} edit={showForm} remove={removeRecord} />
-                </section>
-              </>
-            ) : view === 'sync' ? (
-              <>
-                <div className="page-title">
-                  <div>
-                    <h1>Sincronização entre Dispositivos (JSON)</h1>
-                    <p>
-                      Leve suas medições para qualquer máquina ou celular gratuitamente — sem
-                      Supabase.
-                    </p>
-                  </div>
-                </div>
-
-                <section className="card section">
-                  <h2>1. Backup e Transferência Manual em JSON (0 configuração)</h2>
-                  <p>
-                    Exporte tudo em um único arquivo <code>.json</code> e importe em outro aparelho.
-                    A importação faz merge inteligente sem duplicar registros.
-                  </p>
-                  <div className="quick" style={{ marginTop: 14 }}>
-                    <button
-                      onClick={() =>
-                        downloadFile(
-                          `minha-saude-backup-${getFortalezaDateKey()}.json`,
-                          JSON.stringify(store, null, 2)
-                        )
-                      }
+              {view === 'dashboard' ? (
+                <>
+                  <Group justify="space-between" align="flex-end" wrap="wrap" gap="sm">
+                    <Box>
+                      <Group gap={6} mb={4}>
+                        <CalendarDays size={14} color="#64748b" />
+                        <Text size="xs" fw={600} c="dimmed" tt="capitalize">
+                          {formatDateKeyLong(todayKey)}
+                        </Text>
+                      </Group>
+                      <Title order={1} size="h2">
+                        Cuide da sua saúde, todos os dias.
+                      </Title>
+                      <Text size="sm" c="dimmed" mt={2}>
+                        Organize suas medições, medicamentos e compromissos em um único lugar.
+                      </Text>
+                    </Box>
+                    <Button
+                      variant="default"
+                      leftSection={<Cloud size={16} />}
+                      onClick={() => navigate('sync')}
                     >
-                      <Download size={17} /> Exportar JSON ({records.length} registros)
-                    </button>
-                    <button className="secondary" onClick={() => fileInputRef.current?.click()}>
-                      <Upload size={17} /> Importar / Mesclar JSON
-                    </button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="application/json,.json"
-                      style={{ display: 'none' }}
-                      onChange={handleImportFile}
-                    />
-                  </div>
-                </section>
+                      Sincronizar dispositivos
+                    </Button>
+                  </Group>
 
-                <section className="card section">
-                  <h2>2. Sincronização Automática no Repositório Git (Particionada por Mês)</h2>
-                  <p>
-                    Salva seus dados diretamente na pasta <code>data/</code> do repositório (
-                    <code>data/meta.json</code> e <code>data/records/AAAA-MM.json</code>). Cada
-                    atualização envia apenas o arquivo do mês alterado — rápido, leve e escalável.
-                  </p>
-                  <label style={{ marginTop: 14 }}>
-                    Proprietário (usuário GitHub)
-                    <input
-                      type="text"
-                      value={gitCfg.owner}
-                      placeholder="franciscojcardoso"
-                      onChange={(e) => {
-                        const next = { ...gitCfg, owner: e.target.value };
-                        setGitCfg(next);
-                        saveGitConfig(next);
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Repositório
-                    <input
-                      type="text"
-                      value={gitCfg.repo}
-                      placeholder="minha-saude"
-                      onChange={(e) => {
-                        const next = { ...gitCfg, repo: e.target.value };
-                        setGitCfg(next);
-                        saveGitConfig(next);
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Branch
-                    <input
-                      type="text"
-                      value={gitCfg.branch}
-                      placeholder="main"
-                      onChange={(e) => {
-                        const next = { ...gitCfg, branch: e.target.value };
-                        setGitCfg(next);
-                        saveGitConfig(next);
-                      }}
-                    />
-                  </label>
-                  <label>
-                    GitHub Fine-Grained Token (permissão <code>Contents: Read and write</code> neste
-                    repo)
-                    <input
-                      type="password"
-                      value={gitCfg.token}
-                      placeholder="github_pat_..."
-                      onChange={(e) => {
-                        const next = { ...gitCfg, token: e.target.value };
-                        setGitCfg(next);
-                        saveGitConfig(next);
-                      }}
-                    />
-                  </label>
-                  {gitCfg.lastSyncAt && (
-                    <p>
-                      Última sincronização:{' '}
-                      <strong>{new Date(gitCfg.lastSyncAt).toLocaleString('pt-BR')}</strong>
-                    </p>
-                  )}
-                  <div className="quick" style={{ marginTop: 12 }}>
-                    <button
-                      disabled={syncing || !gitCfg.token}
-                      onClick={() => void handleManualSync()}
-                    >
-                      <RefreshCw size={17} /> {syncing ? 'Sincronizando…' : 'Sincronizar agora'}
-                    </button>
-                  </div>
-                </section>
-              </>
-            ) : view === 'documents' ? (
-              <>
-                <div className="page-title">
-                  <div>
-                    <h1>Documentos e Laudos</h1>
-                    <p>Guarde resumos de receitas, exames e laudos junto ao seu JSON pessoal.</p>
-                  </div>
-                  <button onClick={() => setDocOpen(true)}>
-                    <Plus size={18} /> Novo documento
-                  </button>
-                </div>
-                <section className="card section">
-                  {store.documents.length ? (
-                    <div className="records">
-                      {store.documents.map((d) => (
-                        <article className="record" key={d.id}>
-                          <span className="metric-icon exam">
-                            <FolderOpen size={20} />
-                          </span>
-                          <div className="record-body">
-                            <strong>
-                              [{d.category}] {d.title}
-                            </strong>
-                            {d.summary && <p>{d.summary}</p>}
-                            <small>{d.date}</small>
-                          </div>
-                          <div className="record-actions">
-                            <button className="text-button" onClick={() => removeDocument(d)}>
-                              Excluir
-                            </button>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="empty">Nenhum documento cadastrado ainda.</div>
-                  )}
-                </section>
-              </>
-            ) : (
-              <>
-                <div className="page-title">
-                  <div>
-                    <h1>{viewLabel(view)}</h1>
-                    <p>Consulte e organize seus registros pessoais.</p>
-                  </div>
-                  {view !== 'history' && (
-                    <div className="header-actions">
-                      {view === 'medication' && (
-                        <button className="secondary" onClick={() => setSchedOpen(true)}>
-                          <CalendarPlus size={17} /> Nova rotina
-                        </button>
-                      )}
-                      <button onClick={() => showForm(view as Kind)}>
-                        <Plus size={18} /> Adicionar registro
-                      </button>
-                    </div>
-                  )}
-                </div>
+                  <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="md">
+                    {(['glucose', 'pressure', 'exercise', 'appointment'] as Kind[]).map((k) => {
+                      const Icon = icons[k];
+                      const r = latest(k);
+                      const pendingCount = records.filter(
+                        (x) =>
+                          ['appointment', 'exam'].includes(x.kind) &&
+                          ['Agendado', 'Pendente'].includes(x.data.status)
+                      ).length;
+                      const totalMinutes = activities.reduce(
+                        (s, x) => s + Number(x.data.duration || 0),
+                        0
+                      );
 
-                {view === 'medication' && (
-                  <section className="card section" style={{ marginTop: 0, marginBottom: 20 }}>
-                    <div className="section-head">
-                      <div>
-                        <h2>Agenda de Medicamentos (America/Fortaleza)</h2>
-                        <p>
-                          Confirme explicitamente cada tomada. Ausência de confirmação não significa
-                          que não tomou.
-                        </p>
-                      </div>
-                      <div className="header-actions">
-                        <button className="secondary" onClick={() => void requestNotifications()}>
-                          <Bell size={16} /> Ativar alertas
-                        </button>
+                      return (
                         <button
-                          className="secondary"
+                          key={k}
+                          type="button"
+                          className="metric-card-btn"
+                          onClick={() => navigate(k)}
+                        >
+                          <Group justify="space-between" mb="sm">
+                            <Group gap="xs">
+                              <ThemeIcon size={32} radius="md" variant="light" color={kindColors[k]}>
+                                <Icon size={17} />
+                              </ThemeIcon>
+                              <Text size="sm" fw={600} c="dimmed">
+                                {k === 'glucose'
+                                  ? 'Última glicemia'
+                                  : k === 'pressure'
+                                    ? 'Última pressão'
+                                    : k === 'exercise'
+                                      ? 'Atividade na semana'
+                                      : 'Compromissos'}
+                              </Text>
+                            </Group>
+                            <ChevronRight size={15} color="#94a3b8" />
+                          </Group>
+
+                          <Group align="baseline" gap={6}>
+                            <Text size="xl" fw={700} className="tabular-nums">
+                              {k === 'exercise'
+                                ? totalMinutes
+                                : k === 'appointment'
+                                  ? pendingCount
+                                  : r
+                                    ? k === 'glucose'
+                                      ? r.data.value
+                                      : `${r.data.systolic}/${r.data.diastolic}`
+                                    : '—'}
+                            </Text>
+                            <Text size="xs" c="dimmed" fw={500}>
+                              {k === 'exercise'
+                                ? 'min'
+                                : k === 'appointment'
+                                  ? 'pendente(s)'
+                                  : k === 'glucose'
+                                    ? 'mg/dL'
+                                    : 'mmHg'}
+                            </Text>
+                          </Group>
+
+                          <Text size="xs" c="dimmed" mt={6} lineClamp={1}>
+                            {k === 'exercise'
+                              ? `${activities.length} atividade(s) registrada(s)`
+                              : k === 'appointment'
+                                ? 'Consultas e exames a acompanhar'
+                                : r
+                                  ? `${r.data.context ? r.data.context + ' · ' : ''}${new Date(r.at).toLocaleDateString('pt-BR')}`
+                                  : 'Nenhuma medição registrada'}
+                          </Text>
+                        </button>
+                      );
+                    })}
+                  </SimpleGrid>
+
+                  {/* Registro rápido */}
+                  <Paper
+                    withBorder
+                    radius="md"
+                    p="md"
+                    style={{ backgroundColor: '#F0FDF9', borderColor: '#CCFBF1' }}
+                  >
+                    <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                      <Box>
+                        <Text fw={700} size="sm">
+                          Registro rápido
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          O que deseja acompanhar hoje?
+                        </Text>
+                      </Box>
+                      <Group gap="xs" wrap="wrap">
+                        <Button
+                          variant="white"
+                          color="dark"
+                          size="sm"
+                          leftSection={<Droplet size={15} color="#007862" />}
+                          rightSection={<Plus size={14} color="#64748b" />}
+                          onClick={() => showForm('glucose')}
+                          style={{ border: '1px solid #e2e8f0' }}
+                        >
+                          Glicemia
+                        </Button>
+                        <Button
+                          variant="white"
+                          color="dark"
+                          size="sm"
+                          leftSection={<HeartPulse size={15} color="#2563eb" />}
+                          rightSection={<Plus size={14} color="#64748b" />}
+                          onClick={() => showForm('pressure')}
+                          style={{ border: '1px solid #e2e8f0' }}
+                        >
+                          Pressão
+                        </Button>
+                        <Button
+                          variant="white"
+                          color="dark"
+                          size="sm"
+                          leftSection={<Footprints size={15} color="#16a34a" />}
+                          rightSection={<Plus size={14} color="#64748b" />}
+                          onClick={() => showForm('exercise')}
+                          style={{ border: '1px solid #e2e8f0' }}
+                        >
+                          Atividade
+                        </Button>
+                        <Button
+                          variant="white"
+                          color="dark"
+                          size="sm"
+                          leftSection={<Pill size={15} color="#db2777" />}
+                          rightSection={<Clock size={14} color="#64748b" />}
+                          onClick={() => navigate('medication')}
+                          style={{ border: '1px solid #e2e8f0' }}
+                        >
+                          Medicamentos
+                        </Button>
+                      </Group>
+                    </Group>
+                  </Paper>
+
+                  {glucoseSeries.length >= 2 && (
+                    <Card>
+                      <Title order={3} size="h4" mb="sm">
+                        Tendência recente de glicemia (mg/dL)
+                      </Title>
+                      <AccessibleSparkline points={glucoseSeries} unit="mg/dL" />
+                    </Card>
+                  )}
+
+                  <Card>
+                    <Group justify="space-between" mb="md">
+                      <Box>
+                        <Title order={3} size="h4">
+                          Últimos registros
+                        </Title>
+                        <Text size="xs" c="dimmed">
+                          Seu acompanhamento recente
+                        </Text>
+                      </Box>
+                      <Button variant="subtle" size="xs" onClick={() => navigate('history')}>
+                        Ver histórico →
+                      </Button>
+                    </Group>
+                    <RecordList items={records.slice(0, 5)} edit={showForm} remove={removeRecord} />
+                  </Card>
+                </>
+              ) : view === 'medication' ? (
+                <>
+                  {/* Agenda de hoje (idêntica à referência visual) */}
+                  <Card>
+                    <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm" mb="md">
+                      <Box>
+                        <Title order={2} size="h3">
+                          {agendaDateKey === todayKey ? 'Agenda de hoje' : 'Agenda do dia'}
+                        </Title>
+                        <Text size="xs" c="dimmed" mt={2}>
+                          {formatDateKeyLong(agendaDateKey)} · horário de Fortaleza
+                        </Text>
+                      </Box>
+
+                      <Group gap={6} wrap="nowrap">
+                        <Tooltip label="Dia anterior">
+                          <ActionIcon
+                            variant="default"
+                            size="lg"
+                            aria-label="Dia anterior"
+                            onClick={() => setAgendaDateKey((d) => shiftDateKey(d, -1))}
+                          >
+                            <ChevronLeft size={16} />
+                          </ActionIcon>
+                        </Tooltip>
+                        <TextInput
+                          type="date"
+                          size="sm"
+                          value={agendaDateKey}
+                          onChange={(e) => {
+                            if (e.currentTarget.value) setAgendaDateKey(e.currentTarget.value);
+                          }}
+                          aria-label="Selecionar data da agenda"
+                          styles={{ input: { width: 150, textAlign: 'center' } }}
+                        />
+                        <Tooltip label="Próximo dia">
+                          <ActionIcon
+                            variant="default"
+                            size="lg"
+                            aria-label="Próximo dia"
+                            onClick={() => setAgendaDateKey((d) => shiftDateKey(d, 1))}
+                          >
+                            <ChevronRight size={16} />
+                          </ActionIcon>
+                        </Tooltip>
+                      </Group>
+                    </Group>
+
+                    {agendaDoses.length > 0 ? (
+                      <>
+                        <Paper
+                          withBorder
+                          radius="md"
+                          p="sm"
+                          mb="md"
+                          style={{ backgroundColor: '#F8FAFC' }}
+                        >
+                          <Group justify="space-between" mb={6}>
+                            <Text size="sm" fw={600} className="tabular-nums">
+                              {confirmedAgendaCount} de {agendaDoses.length} confirmadas
+                            </Text>
+                            <Text size="sm" c="dimmed" fw={600} className="tabular-nums">
+                              {agendaProgress}%
+                            </Text>
+                          </Group>
+                          <Progress value={agendaProgress} color="saude" size="sm" radius="xl" />
+                        </Paper>
+
+                        <Box>
+                          {agendaDoses.map((d) => (
+                            <div className="dose-row" key={d.key}>
+                              <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                                <Group gap="md" wrap="nowrap">
+                                  <Group gap={6} wrap="nowrap" style={{ minWidth: 72 }}>
+                                    <Clock size={15} color="#64748b" />
+                                    <Text fw={700} size="sm" className="tabular-nums">
+                                      {d.time}
+                                    </Text>
+                                  </Group>
+                                  <ThemeIcon size={36} radius="md" variant="light" color="pink">
+                                    <Pill size={18} />
+                                  </ThemeIcon>
+                                  <Box>
+                                    <Text fw={700} size="sm">
+                                      {d.schedule.name}
+                                    </Text>
+                                    <Text size="xs" c="dimmed">
+                                      {d.schedule.dose || 'Dose conforme prescrição'}
+                                    </Text>
+                                    {d.status === 'confirmed' && d.confirmedTimeLabel && (
+                                      <Text size="xs" c="dimmed" className="tabular-nums">
+                                        Confirmado às {d.confirmedTimeLabel}
+                                      </Text>
+                                    )}
+                                  </Box>
+                                </Group>
+
+                                <Group gap="xs" wrap="nowrap">
+                                  {d.status === 'confirmed' ? (
+                                    <>
+                                      <Badge
+                                        color="teal"
+                                        variant="light"
+                                        size="lg"
+                                        radius="sm"
+                                        leftSection={<CheckCircle2 size={14} />}
+                                      >
+                                        Tomado
+                                      </Badge>
+                                      <Button
+                                        variant="default"
+                                        size="xs"
+                                        onClick={() => handleUndoDose(d)}
+                                      >
+                                        Desfazer
+                                      </Button>
+                                    </>
+                                  ) : d.status === 'overdue' ? (
+                                    <>
+                                      <Badge
+                                        color="yellow"
+                                        variant="light"
+                                        size="lg"
+                                        radius="sm"
+                                        leftSection={<Bell size={14} />}
+                                        styles={{ root: { color: '#92400E', backgroundColor: '#FEF3C7' } }}
+                                      >
+                                        Sem confirmação
+                                      </Badge>
+                                      <Button
+                                        color="saude"
+                                        size="xs"
+                                        leftSection={<Check size={14} />}
+                                        onClick={() => handleConfirmDose(d)}
+                                      >
+                                        Já tomei
+                                      </Button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Badge
+                                        color="gray"
+                                        variant="light"
+                                        size="lg"
+                                        radius="sm"
+                                        leftSection={<Clock size={14} />}
+                                      >
+                                        Agendado
+                                      </Badge>
+                                      <Button
+                                        variant="default"
+                                        size="xs"
+                                        leftSection={<Check size={14} />}
+                                        onClick={() => handleConfirmDose(d)}
+                                      >
+                                        Já tomei
+                                      </Button>
+                                    </>
+                                  )}
+                                </Group>
+                              </Group>
+                            </div>
+                          ))}
+                        </Box>
+                      </>
+                    ) : (
+                      <Text size="sm" c="dimmed" ta="center" py="lg">
+                        Nenhuma rotina de medicamento ativa cadastrada. Adicione sua primeira rotina
+                        abaixo para receber lembretes e acompanhar a agenda diária.
+                      </Text>
+                    )}
+                  </Card>
+
+                  {/* Gerenciamento de rotinas + notificações / ICS */}
+                  <Card>
+                    <Group justify="space-between" align="center" wrap="wrap" gap="sm" mb="md">
+                      <Box>
+                        <Title order={3} size="h4">
+                          Rotinas cadastradas
+                        </Title>
+                        <Text size="xs" c="dimmed">
+                          Horários em America/Fortaleza · ausência de confirmação não significa que não
+                          tomou.
+                        </Text>
+                      </Box>
+                      <Group gap="xs" wrap="wrap">
+                        <Button
+                          variant="default"
+                          size="xs"
+                          leftSection={<Bell size={14} />}
+                          onClick={() => void requestNotifications()}
+                        >
+                          Ativar notificações
+                        </Button>
+                        <Button
+                          variant="default"
+                          size="xs"
+                          leftSection={<CalendarPlus size={14} />}
                           disabled={store.schedules.length === 0}
                           onClick={() =>
                             downloadFile(
                               'minha-saude-medicamentos.ics',
                               generateIcsForSchedules(store.schedules),
-                              'text/calendar;charset=utf-8'
+                              'text/calendar'
                             )
                           }
                         >
-                          <Download size={16} /> Exportar .ics
-                        </button>
-                      </div>
-                    </div>
-                    {store.schedules.length ? (
-                      <div className="records">
+                          Exportar .ics (alarme)
+                        </Button>
+                        <Button
+                          size="xs"
+                          leftSection={<Plus size={14} />}
+                          onClick={() => setSchedOpen(true)}
+                        >
+                          Nova rotina
+                        </Button>
+                      </Group>
+                    </Group>
+
+                    {store.schedules.length > 0 ? (
+                      <Stack gap="xs">
                         {store.schedules.map((s) => (
-                          <article className="record" key={s.id}>
-                            <span className="metric-icon medication">
-                              <Pill size={20} />
-                            </span>
-                            <div className="record-body">
-                              <strong>
-                                {s.name} {!s.active && '(Pausado)'}
-                              </strong>
-                              <p>
-                                {s.dose ? `${s.dose} · ` : ''}Horários: {s.times.join(', ')}
-                              </p>
-                              {s.notes && <small>{s.notes}</small>}
-                            </div>
-                            <div className="record-actions">
-                              {s.active &&
-                                s.times.map((t) => {
-                                  const conf = store.confirmations.some(
-                                    (c) => c.id === makeConfirmationKey(s.id, todayKey, t)
-                                  );
-                                  return (
-                                    <button
-                                      key={t}
-                                      className={conf ? 'secondary' : ''}
-                                      disabled={conf}
-                                      onClick={() => handleConfirmDose(s, t)}
-                                    >
-                                      {conf ? `✓ ${t}` : `Confirmar ${t}`}
-                                    </button>
-                                  );
-                                })}
-                              <button className="text-button" onClick={() => toggleSchedule(s)}>
-                                {s.active ? 'Pausar' : 'Ativar'}
-                              </button>
-                              <button className="text-button" onClick={() => removeSchedule(s)}>
-                                Excluir
-                              </button>
-                            </div>
-                          </article>
+                          <Paper key={s.id} withBorder radius="md" p="sm">
+                            <Group justify="space-between" wrap="wrap" gap="sm">
+                              <Box>
+                                <Group gap="xs">
+                                  <Text fw={600} size="sm">
+                                    {s.name}
+                                  </Text>
+                                  <Badge size="xs" color={s.active ? 'teal' : 'gray'} variant="light">
+                                    {s.active ? 'Ativa' : 'Pausada'}
+                                  </Badge>
+                                </Group>
+                                <Text size="xs" c="dimmed">
+                                  {s.dose ? `${s.dose} · ` : ''}Horários: {s.times.join(', ')}
+                                </Text>
+                                {s.notes && (
+                                  <Text size="xs" c="dimmed" mt={2}>
+                                    {s.notes}
+                                  </Text>
+                                )}
+                              </Box>
+                              <Group gap="xs">
+                                <Button
+                                  variant="default"
+                                  size="xs"
+                                  onClick={() => toggleSchedule(s)}
+                                >
+                                  {s.active ? 'Pausar' : 'Ativar'}
+                                </Button>
+                                <ActionIcon
+                                  variant="subtle"
+                                  color="red"
+                                  aria-label={`Remover ${s.name}`}
+                                  onClick={() => removeSchedule(s)}
+                                >
+                                  <Trash2 size={16} />
+                                </ActionIcon>
+                              </Group>
+                            </Group>
+                          </Paper>
                         ))}
-                      </div>
+                      </Stack>
                     ) : (
-                      <div className="empty">
-                        Nenhuma rotina cadastrada. Clique em "Nova rotina" para configurar horários.
-                      </div>
+                      <Text size="sm" c="dimmed">
+                        Nenhuma rotina cadastrada ainda.
+                      </Text>
                     )}
-                  </section>
-                )}
+                  </Card>
 
-                <section className="card section">
-                  <div className="filters">
-                    <label>
-                      Buscar
+                  {/* Histórico de medicamentos */}
+                  <Card>
+                    <Group justify="space-between" mb="md">
+                      <Title order={3} size="h4">
+                        Histórico de medicamentos
+                      </Title>
+                      <Button
+                        variant="default"
+                        size="xs"
+                        leftSection={<Plus size={14} />}
+                        onClick={() => showForm('medication')}
+                      >
+                        Registro avulso
+                      </Button>
+                    </Group>
+                    <RecordList items={selected} edit={showForm} remove={removeRecord} />
+                  </Card>
+                </>
+              ) : view === 'sync' ? (
+                <>
+                  <Box>
+                    <Title order={2} size="h3">
+                      Sincronização entre Dispositivos
+                    </Title>
+                    <Text size="sm" c="dimmed">
+                      Armazenamento local em IndexedDB com sincronização particionada por mês direto no
+                      repositório Git.
+                    </Text>
+                  </Box>
+
+                  <Card>
+                    <Title order={3} size="h4" mb={4}>
+                      1. Backup e Transferência Manual (JSON)
+                    </Title>
+                    <Text size="sm" c="dimmed" mb="md">
+                      Exporte tudo em um arquivo <code>.json</code> ou importe backups antigos (aceita
+                      tanto <code>records</code> quanto <code>registros</code>). A importação faz merge
+                      sem duplicar.
+                    </Text>
+                    <Group gap="sm">
+                      <Button
+                        leftSection={<Download size={16} />}
+                        onClick={() =>
+                          downloadFile(
+                            `minha-saude-backup-${getFortalezaDateKey()}.json`,
+                            JSON.stringify(store, null, 2)
+                          )
+                        }
+                      >
+                        Exportar JSON ({records.length} registros)
+                      </Button>
+                      <Button
+                        variant="default"
+                        leftSection={<Upload size={16} />}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        Importar / Mesclar JSON
+                      </Button>
                       <input
-                        type="search"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        placeholder="Buscar registros"
+                        ref={fileInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        style={{ display: 'none' }}
+                        onChange={handleImportFile}
                       />
-                    </label>
-                    {view === 'history' && (
-                      <label>
-                        Categoria
-                        <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-                          <option value="all">Todas</option>
-                          {kinds.map((k) => (
-                            <option key={k} value={k}>
-                              {categories[k].label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                    </Group>
+                  </Card>
+
+                  <Card>
+                    <Title order={3} size="h4" mb={4}>
+                      2. Sincronização Automática no Repositório Git (Particionada por Mês)
+                    </Title>
+                    <Text size="sm" c="dimmed" mb="md">
+                      Salva seus dados na pasta <code>data/</code> do repositório (
+                      <code>data/meta.json</code> e <code>data/records/AAAA-MM.json</code>). Cada
+                      atualização envia apenas o mês alterado.
+                    </Text>
+                    <Stack gap="sm">
+                      <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+                        <TextInput
+                          label="Proprietário (GitHub)"
+                          value={gitCfg.owner}
+                          placeholder="franciscojcardoso"
+                          onChange={(e) => {
+                            const next = { ...gitCfg, owner: e.currentTarget.value };
+                            setGitCfg(next);
+                            saveGitConfig(next);
+                          }}
+                        />
+                        <TextInput
+                          label="Repositório"
+                          value={gitCfg.repo}
+                          placeholder="minha-saude"
+                          onChange={(e) => {
+                            const next = { ...gitCfg, repo: e.currentTarget.value };
+                            setGitCfg(next);
+                            saveGitConfig(next);
+                          }}
+                        />
+                        <TextInput
+                          label="Branch"
+                          value={gitCfg.branch}
+                          placeholder="main"
+                          onChange={(e) => {
+                            const next = { ...gitCfg, branch: e.currentTarget.value };
+                            setGitCfg(next);
+                            saveGitConfig(next);
+                          }}
+                        />
+                      </SimpleGrid>
+
+                      <PasswordInput
+                        label="GitHub Fine-Grained Token (permissão Contents: Read and write)"
+                        placeholder="github_pat_..."
+                        value={gitCfg.token}
+                        onChange={(e) => {
+                          const next = { ...gitCfg, token: e.currentTarget.value };
+                          setGitCfg(next);
+                          saveGitConfig(next);
+                        }}
+                      />
+
+                      {gitCfg.lastSyncAt && (
+                        <Text size="xs" c="dimmed">
+                          Última sincronização:{' '}
+                          <strong>{new Date(gitCfg.lastSyncAt).toLocaleString('pt-BR')}</strong>
+                        </Text>
+                      )}
+
+                      <Group mt="xs">
+                        <Button
+                          leftSection={<RefreshCw size={16} />}
+                          loading={syncing}
+                          disabled={!gitCfg.token}
+                          onClick={() => void handleManualSync()}
+                        >
+                          Sincronizar agora
+                        </Button>
+                      </Group>
+                    </Stack>
+                  </Card>
+                </>
+              ) : view === 'documents' ? (
+                <>
+                  <Group justify="space-between" align="center">
+                    <Box>
+                      <Title order={2} size="h3">
+                        Documentos e Laudos
+                      </Title>
+                      <Text size="sm" c="dimmed">
+                        Guarde resumos de receitas, exames e laudos junto ao seu histórico.
+                      </Text>
+                    </Box>
+                    <Button leftSection={<Plus size={16} />} onClick={() => setDocOpen(true)}>
+                      Novo documento
+                    </Button>
+                  </Group>
+
+                  <Card>
+                    {store.documents.length ? (
+                      <Stack gap="xs">
+                        {store.documents.map((d) => (
+                          <Paper key={d.id} withBorder radius="md" p="sm">
+                            <Group justify="space-between" align="flex-start">
+                              <Group gap="sm" align="flex-start">
+                                <ThemeIcon size={36} radius="md" variant="light" color="indigo">
+                                  <FolderOpen size={18} />
+                                </ThemeIcon>
+                                <Box>
+                                  <Group gap="xs">
+                                    <Badge size="xs" variant="light">
+                                      {d.category}
+                                    </Badge>
+                                    <Text fw={600} size="sm">
+                                      {d.title}
+                                    </Text>
+                                  </Group>
+                                  {d.summary && (
+                                    <Text size="xs" c="dimmed" mt={4}>
+                                      {d.summary}
+                                    </Text>
+                                  )}
+                                  <Text size="xs" c="dimmed" mt={2}>
+                                    {d.date}
+                                  </Text>
+                                </Box>
+                              </Group>
+                              <ActionIcon
+                                variant="subtle"
+                                color="red"
+                                aria-label={`Excluir ${d.title}`}
+                                onClick={() => removeDocument(d)}
+                              >
+                                <Trash2 size={16} />
+                              </ActionIcon>
+                            </Group>
+                          </Paper>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text size="sm" c="dimmed" ta="center" py="lg">
+                        Nenhum documento cadastrado ainda.
+                      </Text>
                     )}
-                    <label>
-                      Período
-                      <select value={period} onChange={(e) => setPeriod(Number(e.target.value))}>
-                        <option value={0}>Todos</option>
-                        <option value={7}>7 dias</option>
-                        <option value={30}>30 dias</option>
-                        <option value={90}>90 dias</option>
-                      </select>
-                    </label>
-                  </div>
-                  <RecordList items={selected} edit={showForm} remove={removeRecord} />
-                </section>
-              </>
+                  </Card>
+                </>
+              ) : (
+                <>
+                  <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                    <Box>
+                      <Title order={2} size="h3">
+                        {viewLabel(view)}
+                      </Title>
+                      <Text size="sm" c="dimmed">
+                        {selected.length} registro(s) encontrado(s)
+                      </Text>
+                    </Box>
+                    {view !== 'history' && (
+                      <Button leftSection={<Plus size={16} />} onClick={() => showForm(view)}>
+                        Novo em {categories[view].label}
+                      </Button>
+                    )}
+                  </Group>
+
+                  <Card>
+                    <SimpleGrid cols={{ base: 1, sm: view === 'history' ? 3 : 2 }} spacing="sm" mb="md">
+                      <TextInput
+                        placeholder="Buscar registros…"
+                        leftSection={<Search size={15} />}
+                        value={query}
+                        onChange={(e) => setQuery(e.currentTarget.value)}
+                      />
+                      <Select
+                        value={period}
+                        onChange={(val) => setPeriod(val ?? '0')}
+                        data={[
+                          { value: '0', label: 'Todo o período' },
+                          { value: '7', label: 'Últimos 7 dias' },
+                          { value: '30', label: 'Últimos 30 dias' },
+                          { value: '90', label: 'Últimos 90 dias' },
+                        ]}
+                      />
+                      {view === 'history' && (
+                        <Select
+                          value={filter}
+                          onChange={(val) => setFilter(val ?? 'all')}
+                          data={[
+                            { value: 'all', label: 'Todas as categorias' },
+                            ...kinds.map((k) => ({ value: k, label: categories[k].label })),
+                          ]}
+                        />
+                      )}
+                    </SimpleGrid>
+
+                    <RecordList items={selected} edit={showForm} remove={removeRecord} />
+                  </Card>
+                </>
+              )}
+            </Stack>
+          </Container>
+        </AppShell.Main>
+      </AppShell>
+
+      {/* Modal: Novo / Editar Registro */}
+      <Modal
+        opened={open}
+        onClose={() => setOpen(false)}
+        title={editing ? 'Editar registro' : 'Novo registro de saúde'}
+        size="md"
+      >
+        <form onSubmit={saveRecord}>
+          <Stack gap="sm">
+            <Select
+              label="Categoria"
+              value={formKind}
+              onChange={(val) => {
+                if (val) {
+                  setFormKind(val as Kind);
+                  setData({});
+                }
+              }}
+              data={kinds.map((k) => ({ value: k, label: categories[k].label }))}
+            />
+
+            <TextInput
+              label="Data e hora"
+              type="datetime-local"
+              required
+              value={at}
+              onChange={(e) => setAt(e.currentTarget.value)}
+            />
+
+            {categories[formKind].fields.map((f) =>
+              f.options ? (
+                <Select
+                  key={f.key}
+                  label={f.label}
+                  required={f.required}
+                  placeholder="Selecione…"
+                  value={data[f.key] || null}
+                  onChange={(val) => setData((prev) => ({ ...prev, [f.key]: val ?? '' }))}
+                  data={f.options}
+                />
+              ) : (
+                <TextInput
+                  key={f.key}
+                  label={f.label}
+                  type={f.type || 'text'}
+                  required={f.required}
+                  value={data[f.key] ?? ''}
+                  onChange={(e) => setData((prev) => ({ ...prev, [f.key]: e.currentTarget.value }))}
+                />
+              )
             )}
-          </main>
-        </div>
-      </div>
 
-      {/* Modal de Registro de Saúde */}
-      {open && (
-        <div className="modal-backdrop" onClick={() => setOpen(false)}>
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="dialog-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="section-head">
-              <h2 id="dialog-title">{editing ? 'Editar registro' : 'Novo registro'}</h2>
-              <button className="icon" aria-label="Fechar" onClick={() => setOpen(false)}>
-                <X />
-              </button>
-            </div>
-            <form onSubmit={saveRecord}>
-              <label>
-                Tipo
-                <select
-                  value={formKind}
-                  disabled={!!editing}
-                  onChange={(e) => {
-                    setFormKind(e.target.value as Kind);
-                    setData({});
-                  }}
-                >
-                  {kinds.map((k) => (
-                    <option key={k} value={k}>
-                      {categories[k].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Data e hora
-                <input
-                  type="datetime-local"
-                  required
-                  value={at}
-                  onChange={(e) => setAt(e.target.value)}
-                />
-              </label>
-              {categories[formKind].fields.map((f) => (
-                <label key={f.key}>
-                  {f.label}
-                  {f.required ? ' *' : ''}
-                  {f.options ? (
-                    <select
-                      required={f.required}
-                      value={data[f.key] ?? ''}
-                      onChange={(e) => setData({ ...data, [f.key]: e.target.value })}
-                    >
-                      <option value="">Selecione</option>
-                      {f.options.map((o) => (
-                        <option key={o}>{o}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type={f.type ?? 'text'}
-                      min={f.type === 'number' ? 0 : undefined}
-                      step={f.type === 'number' ? 'any' : undefined}
-                      required={f.required}
-                      value={data[f.key] ?? ''}
-                      onChange={(e) => setData({ ...data, [f.key]: e.target.value })}
-                    />
-                  )}
-                </label>
-              ))}
-              <label>
-                Observações
-                <textarea
-                  value={data.notes ?? ''}
-                  onChange={(e) => setData({ ...data, notes: e.target.value })}
-                />
-              </label>
-              <div className="modal-actions">
-                <button type="button" className="secondary" onClick={() => setOpen(false)}>
-                  Cancelar
-                </button>
-                <button>Salvar registro</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            <Textarea
+              label="Observações"
+              minRows={2}
+              value={data.notes ?? ''}
+              onChange={(e) => setData((prev) => ({ ...prev, notes: e.currentTarget.value }))}
+            />
 
-      {/* Modal de Rotina de Medicamento */}
-      {schedOpen && (
-        <div className="modal-backdrop" onClick={() => setSchedOpen(false)}>
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="sched-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="section-head">
-              <h2 id="sched-title">Nova rotina de medicamento</h2>
-              <button className="icon" aria-label="Fechar" onClick={() => setSchedOpen(false)}>
-                <X />
-              </button>
-            </div>
-            <form onSubmit={saveSchedule}>
-              <label>
-                Medicamento *
-                <input
-                  required
-                  value={schedName}
-                  onChange={(e) => setSchedName(e.target.value)}
-                  placeholder="Ex: Losartana 50mg"
-                />
-              </label>
-              <label>
-                Dose conforme prescrição
-                <input
-                  value={schedDose}
-                  onChange={(e) => setSchedDose(e.target.value)}
-                  placeholder="Ex: 1 comprimido"
-                />
-              </label>
-              <label>
-                Horários (America/Fortaleza, separados por vírgula) *
-                <input
-                  required
-                  value={schedTimes}
-                  onChange={(e) => setSchedTimes(e.target.value)}
-                  placeholder="08:00, 20:00"
-                />
-              </label>
-              <label>
-                Observações
-                <textarea value={schedNotes} onChange={(e) => setSchedNotes(e.target.value)} />
-              </label>
-              <div className="modal-actions">
-                <button type="button" className="secondary" onClick={() => setSchedOpen(false)}>
-                  Cancelar
-                </button>
-                <button>Salvar rotina</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            <Group justify="flex-end" mt="sm">
+              <Button variant="default" onClick={() => setOpen(false)}>
+                Cancelar
+              </Button>
+              <Button type="submit">Salvar</Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
 
-      {/* Modal de Documento */}
-      {docOpen && (
-        <div className="modal-backdrop" onClick={() => setDocOpen(false)}>
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="doc-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="section-head">
-              <h2 id="doc-title">Novo documento / laudo</h2>
-              <button className="icon" aria-label="Fechar" onClick={() => setDocOpen(false)}>
-                <X />
-              </button>
-            </div>
-            <form onSubmit={saveDocument}>
-              <label>
-                Título *
-                <input
-                  required
-                  value={docTitle}
-                  onChange={(e) => setDocTitle(e.target.value)}
-                  placeholder="Ex: Hemograma completo"
-                />
-              </label>
-              <label>
-                Categoria
-                <select
-                  value={docCat}
-                  onChange={(e) => setDocCat(e.target.value as HealthDocument['category'])}
-                >
-                  <option value="Exame">Exame</option>
-                  <option value="Receita">Receita</option>
-                  <option value="Laudo">Laudo</option>
-                  <option value="Vacina">Vacina</option>
-                  <option value="Outro">Outro</option>
-                </select>
-              </label>
-              <label>
-                Data
-                <input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} />
-              </label>
-              <label>
-                Resumo / valores principais
-                <textarea
-                  value={docSummary}
-                  onChange={(e) => setDocSummary(e.target.value)}
-                  placeholder="Anote resultados ou orientações importantes"
-                />
-              </label>
-              <div className="modal-actions">
-                <button type="button" className="secondary" onClick={() => setDocOpen(false)}>
-                  Cancelar
-                </button>
-                <button>Salvar documento</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </>
+      {/* Modal: Nova Rotina de Medicamento */}
+      <Modal
+        opened={schedOpen}
+        onClose={() => setSchedOpen(false)}
+        title="Nova rotina de medicamento"
+        size="md"
+      >
+        <form onSubmit={saveSchedule}>
+          <Stack gap="sm">
+            <TextInput
+              label="Medicamento"
+              placeholder="Ex: Glifage XR"
+              required
+              value={schedName}
+              onChange={(e) => setSchedName(e.currentTarget.value)}
+            />
+            <TextInput
+              label="Dose"
+              placeholder="Ex: 500 mg — 2 comprimidos"
+              value={schedDose}
+              onChange={(e) => setSchedDose(e.currentTarget.value)}
+            />
+            <TextInput
+              label="Horários (HH:MM separados por vírgula · America/Fortaleza)"
+              placeholder="08:00, 20:00"
+              required
+              value={schedTimes}
+              onChange={(e) => setSchedTimes(e.currentTarget.value)}
+            />
+            <Textarea
+              label="Observações"
+              minRows={2}
+              value={schedNotes}
+              onChange={(e) => setSchedNotes(e.currentTarget.value)}
+            />
+            <Group justify="flex-end" mt="sm">
+              <Button variant="default" onClick={() => setSchedOpen(false)}>
+                Cancelar
+              </Button>
+              <Button type="submit">Salvar rotina</Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+
+      {/* Modal: Novo Documento */}
+      <Modal
+        opened={docOpen}
+        onClose={() => setDocOpen(false)}
+        title="Novo documento / laudo"
+        size="md"
+      >
+        <form onSubmit={saveDocument}>
+          <Stack gap="sm">
+            <TextInput
+              label="Título"
+              placeholder="Ex: Hemograma completo"
+              required
+              value={docTitle}
+              onChange={(e) => setDocTitle(e.currentTarget.value)}
+            />
+            <Select
+              label="Categoria"
+              value={docCat}
+              onChange={(val) => {
+                if (val) setDocCat(val as HealthDocument['category']);
+              }}
+              data={['Receita', 'Exame', 'Laudo', 'Vacina', 'Outro']}
+            />
+            <TextInput
+              label="Data"
+              type="date"
+              value={docDate}
+              onChange={(e) => setDocDate(e.currentTarget.value)}
+            />
+            <Textarea
+              label="Resumo / observações"
+              minRows={3}
+              value={docSummary}
+              onChange={(e) => setDocSummary(e.currentTarget.value)}
+            />
+            <Group justify="flex-end" mt="sm">
+              <Button variant="default" onClick={() => setDocOpen(false)}>
+                Cancelar
+              </Button>
+              <Button type="submit">Salvar documento</Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+    </MantineProvider>
   );
 }
 
@@ -1219,41 +1587,41 @@ function AccessibleSparkline({
   points: { label: string; value: number }[];
   unit: string;
 }) {
-  const max = Math.max(...points.map((p) => p.value), 1);
-  const min = Math.min(...points.map((p) => p.value), 0);
-  const span = Math.max(max - min, 1);
+  const min = Math.min(...points.map((p) => p.value));
+  const max = Math.max(...points.map((p) => p.value));
+  const span = max - min || 1;
   const w = 520;
   const h = 110;
+  const pad = 16;
   const coords = points.map((p, i) => {
-    const x = 16 + (i / Math.max(points.length - 1, 1)) * (w - 32);
-    const y = h - 18 - ((p.value - min) / span) * (h - 36);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
+    const x = pad + (i / Math.max(points.length - 1, 1)) * (w - pad * 2);
+    const y = h - pad - ((p.value - min) / span) * (h - pad * 2);
+    return { ...p, x, y };
   });
-  const summary = points.map((p) => `${p.label}: ${p.value} ${unit}`).join(' · ');
+  const path = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
 
   return (
-    <div>
+    <Box>
       <svg
         viewBox={`0 0 ${w} ${h}`}
         role="img"
-        aria-label={`Gráfico de tendência: ${summary}`}
-        style={{ width: '100%', maxHeight: 140, display: 'block' }}
+        aria-label={`Gráfico de tendência de ${points.length} medições, mínimo ${min} ${unit} e máximo ${max} ${unit}`}
+        style={{ width: '100%', maxHeight: 120, display: 'block' }}
       >
-        <polyline
-          fill="none"
-          stroke="#007862"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          points={coords.join(' ')}
-        />
-        {points.map((p, i) => {
-          const [cx, cy] = coords[i].split(',');
-          return <circle key={i} cx={cx} cy={cy} r="4" fill="#007862" />;
-        })}
+        <path d={path} fill="none" stroke="#007862" strokeWidth="2.5" strokeLinecap="round" />
+        {coords.map((c, i) => (
+          <circle key={i} cx={c.x} cy={c.y} r="4" fill="#007862">
+            <title>
+              {c.label}: {c.value} {unit}
+            </title>
+          </circle>
+        ))}
       </svg>
-      <p style={{ fontSize: '0.85rem', marginTop: 8 }}>{summary}</p>
-    </div>
+      <Text size="xs" c="dimmed" mt={6} className="tabular-nums">
+        Mín: <strong>{min} {unit}</strong> · Máx: <strong>{max} {unit}</strong> · Última:{' '}
+        <strong>{points[points.length - 1].value} {unit}</strong> ({points[points.length - 1].label})
+      </Text>
+    </Box>
   );
 }
 
@@ -1263,38 +1631,81 @@ function RecordList({
   remove,
 }: {
   items: RecordItem[];
-  edit: (k: Kind, r: RecordItem) => void;
-  remove: (r: RecordItem) => void;
+  edit: (kind: Kind, item: RecordItem) => void;
+  remove: (item: RecordItem) => void;
 }) {
-  return items.length ? (
-    <div className="records">
+  if (!items.length) {
+    return (
+      <Text size="sm" c="dimmed" ta="center" py="lg">
+        Nenhum registro encontrado. Adicione um registro para começar.
+      </Text>
+    );
+  }
+
+  return (
+    <Stack gap="xs">
       {items.map((r) => {
         const Icon = icons[r.kind];
         return (
-          <article className="record" key={r.id}>
-            <span className={'metric-icon ' + r.kind}>
-              <Icon size={20} />
-            </span>
-            <div className="record-body">
-              <strong>{categories[r.kind].label}</strong>
-              <p>{describe(r)}</p>
-              {r.data.notes && <p>{r.data.notes}</p>}
-              <small>{new Date(r.at).toLocaleString('pt-BR')}</small>
-            </div>
-            <div className="record-actions">
-              <button className="text-button" onClick={() => edit(r.kind, r)}>
-                Editar
-              </button>
-              <button className="text-button" onClick={() => remove(r)}>
-                Excluir
-              </button>
-            </div>
-          </article>
+          <Paper key={r.id} withBorder radius="md" p="sm">
+            <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
+              <Group gap="sm" align="flex-start" wrap="nowrap" style={{ minWidth: 0 }}>
+                <ThemeIcon size={36} radius="md" variant="light" color={kindColors[r.kind]}>
+                  <Icon size={18} />
+                </ThemeIcon>
+                <Box style={{ minWidth: 0 }}>
+                  <Group gap="xs" wrap="wrap">
+                    <Text fw={600} size="sm">
+                      {categories[r.kind].label}
+                    </Text>
+                    <Text size="xs" c="dimmed" className="tabular-nums">
+                      {new Date(r.at).toLocaleString('pt-BR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </Text>
+                  </Group>
+                  <Text size="sm" mt={2}>
+                    {describe(r) || 'Sem detalhes'}
+                  </Text>
+                  {r.data.notes && (
+                    <Text size="xs" c="dimmed" mt={2}>
+                      {r.data.notes}
+                    </Text>
+                  )}
+                </Box>
+              </Group>
+
+              <Group gap={4} wrap="nowrap">
+                <Tooltip label="Editar">
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    aria-label="Editar registro"
+                    onClick={() => edit(r.kind, r)}
+                  >
+                    <Pencil size={15} />
+                  </ActionIcon>
+                </Tooltip>
+                <Tooltip label="Excluir">
+                  <ActionIcon
+                    variant="subtle"
+                    color="red"
+                    aria-label="Excluir registro"
+                    onClick={() => remove(r)}
+                  >
+                    <Trash2 size={15} />
+                  </ActionIcon>
+                </Tooltip>
+              </Group>
+            </Group>
+          </Paper>
         );
       })}
-    </div>
-  ) : (
-    <div className="empty">Nenhum registro encontrado. Adicione um registro para começar.</div>
+    </Stack>
   );
 }
 

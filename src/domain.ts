@@ -289,6 +289,100 @@ export function confirmDoseAtomic(
   };
 }
 
+/**
+ * Desfaz uma confirmação de tomada de forma atômica, removendo tanto a confirmação
+ * quanto o registro associado no histórico e registrando tombstones para sync.
+ */
+export function undoConfirmDoseAtomic(
+  store: AppStore,
+  scheduleId: string,
+  dateKey: string,
+  time: string,
+  now = new Date()
+): AppStore {
+  const key = makeConfirmationKey(scheduleId, dateKey, time);
+  const existing = store.confirmations.find((c) => c.id === key);
+  if (!existing) return store;
+  const iso = now.toISOString();
+  const nextDeleted: Record<string, string> = {
+    ...store.deletedIds,
+    [existing.id]: iso,
+  };
+  if (existing.recordId) {
+    nextDeleted[existing.recordId] = iso;
+  }
+  return {
+    ...store,
+    updatedAt: iso,
+    confirmations: store.confirmations.filter((c) => c.id !== key),
+    records: store.records.filter((r) => r.id !== existing.recordId),
+    deletedIds: nextDeleted,
+  };
+}
+
+export type DoseStatus = 'confirmed' | 'overdue' | 'scheduled';
+
+export type DailyDoseItem = {
+  key: string;
+  schedule: MedicationSchedule;
+  dateKey: string;
+  time: string;
+  status: DoseStatus;
+  confirmedAt?: string;
+  confirmedTimeLabel?: string;
+};
+
+/**
+ * Retorna a agenda completa de um dia (dateKey YYYY-MM-DD em America/Fortaleza)
+ * com o estado de cada tomada: confirmed, overdue (sem confirmação) ou scheduled.
+ */
+export function getDailyDoseStatuses(
+  store: AppStore,
+  dateKey: string,
+  now = new Date()
+): DailyDoseItem[] {
+  const todayKey = getFortalezaDateKey(now);
+  const nowHHMM = getFortalezaHHMM(now);
+  const list: DailyDoseItem[] = [];
+
+  for (const s of store.schedules) {
+    if (!s.active) continue;
+    for (const t of s.times) {
+      const key = makeConfirmationKey(s.id, dateKey, t);
+      const conf = store.confirmations.find((c) => c.id === key);
+      let status: DoseStatus;
+      let confirmedTimeLabel: string | undefined;
+
+      if (conf) {
+        status = 'confirmed';
+        confirmedTimeLabel = getFortalezaHHMM(new Date(conf.confirmedAt));
+      } else if (dateKey < todayKey || (dateKey === todayKey && t <= nowHHMM)) {
+        status = 'overdue';
+      } else {
+        status = 'scheduled';
+      }
+
+      list.push({
+        key,
+        schedule: s,
+        dateKey,
+        time: t,
+        status,
+        confirmedAt: conf?.confirmedAt,
+        confirmedTimeLabel,
+      });
+    }
+  }
+
+  return list.sort((a, b) => a.time.localeCompare(b.time) || a.schedule.name.localeCompare(b.schedule.name));
+}
+
+/** Conta quantos horários de hoje já passaram sem confirmação em America/Fortaleza. */
+export function getOverdueDosesCount(store: AppStore, now = new Date()): number {
+  const todayKey = getFortalezaDateKey(now);
+  return getDailyDoseStatuses(store, todayKey, now).filter((d) => d.status === 'overdue').length;
+}
+
 /** Merge determinístico de dois AppStores por id + updatedAt, respeitando exclusões. */
 export function mergeStores(local: AppStore, remote: AppStore): AppStore {
   const deletedIds: Record<string, string> = { ...local.deletedIds };

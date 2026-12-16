@@ -5,6 +5,9 @@ import {
   inPeriod,
   createEmptyStore,
   confirmDoseAtomic,
+  undoConfirmDoseAtomic,
+  getDailyDoseStatuses,
+  getOverdueDosesCount,
   mergeStores,
   generateIcsForSchedules,
   partitionStoreByMonth,
@@ -50,6 +53,33 @@ describe('regras de registros', () => {
     const twice = confirmDoseAtomic(once, sched, '2026-12-15', '08:00', new Date('2026-12-15T11:05:00Z'));
     expect(twice.confirmations).toHaveLength(1);
     expect(twice.records).toHaveLength(1);
+
+    // Desfazer remove confirmação e registro de forma atômica
+    const undone = undoConfirmDoseAtomic(twice, 'sched_1', '2026-12-15', '08:00', new Date('2026-12-15T11:10:00Z'));
+    expect(undone.confirmations).toHaveLength(0);
+    expect(undone.records).toHaveLength(0);
+    expect(Object.keys(undone.deletedIds)).toHaveLength(2);
+  });
+
+  it('calcula corretamente os estados da agenda diária (confirmed, overdue, scheduled)', () => {
+    const store = createEmptyStore();
+    store.schedules = [
+      {
+        id: 's1',
+        name: 'Remédio A',
+        dose: '10 mg',
+        times: ['07:00', '12:00', '20:00'],
+        active: true,
+        updatedAt: '2026-12-16T00:00:00Z',
+      },
+    ];
+    // 14:00 em Fortaleza = 17:00 UTC
+    const now = new Date('2026-12-16T17:00:00Z');
+    const withOneConfirmed = confirmDoseAtomic(store, store.schedules[0], '2026-12-16', '07:00', new Date('2026-12-16T11:37:00Z'));
+    const items = getDailyDoseStatuses(withOneConfirmed, '2026-12-16', now);
+    expect(items.map((i) => i.status)).toEqual(['confirmed', 'overdue', 'scheduled']);
+    expect(items[0].confirmedTimeLabel).toBe('08:37');
+    expect(getOverdueDosesCount(withOneConfirmed, now)).toBe(1);
   });
 
   it('mescla stores JSON de dois dispositivos respeitando exclusões e versão mais recente', () => {
