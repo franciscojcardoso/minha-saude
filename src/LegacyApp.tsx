@@ -43,7 +43,6 @@ import {
 import {
   loadLocalStore,
   saveLocalStore,
-  loadGistConfig,
   saveGistConfig,
   createPrivateGist,
   syncWithGitHubGist,
@@ -88,7 +87,8 @@ function downloadFile(filename: string, content: string, mime = 'application/jso
 
 export function LegacyApp() {
   const [store, setStore] = useState<AppStore>(() => loadLocalStore());
-  const [gistCfg, setGistCfg] = useState<GistSyncConfig>(() => loadGistConfig());
+  // Never reconnect an old credential silently; syncing is an explicit action.
+  const [gistCfg, setGistCfg] = useState<GistSyncConfig>({ token: '', gistId: '' });
   const [view, setView] = useState<View>('dashboard');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
