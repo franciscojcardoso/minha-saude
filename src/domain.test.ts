@@ -73,6 +73,21 @@ describe('regras de registros', () => {
     ]);
     expect(ics).toContain('BEGIN:VCALENDAR');
     expect(ics).toContain('TZID=America/Fortaleza');
-    expect(ics).toContain('SUMMARY:Medicamento: Vitamina D (1 gota)');
+    expect(ics).toContain('SUMMARY:Minha Saúde · Lembrete de medicamento');
+    expect(ics).toContain('CLASS:PRIVATE');
+    expect(ics).not.toContain('Vitamina D');
+    expect(ics).not.toContain('1 gota');
   });
+});
+
+describe('registros com data sem hora',()=>{
+ it('respeita o dia informado e não considera atrasado no próprio dia',async()=>{
+  const {recordCalendarDate,recordHasOccurred,recordIsOverdue,recordInPeriod,formatRecordDate}=await import('./domain');
+  const record={at:'2026-12-14',dateOnly:true}, now=new Date('2026-12-15T01:00:00Z');
+  expect(recordCalendarDate(record)).toBe('2026-12-14');expect(recordHasOccurred(record,now)).toBe(true);
+  expect(recordIsOverdue(record,now)).toBe(false);expect(recordInPeriod(record,7,now)).toBe(true);
+  expect(formatRecordDate(record)).toBe('14/12/2026 · hora não informada');
+  expect(recordHasOccurred({at:'2026-12-15',dateOnly:true},now)).toBe(false);
+  expect(recordIsOverdue(record,new Date('2026-12-15T03:00:00Z'))).toBe(true);
+ });
 });

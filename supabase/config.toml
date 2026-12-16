@@ -1,0 +1,7 @@
+[functions.push-notifications]
+# Dispatch uses a separate scheduler secret; the function validates JWTs for user actions.
+verify_jwt = false
+
+[functions.health-mcp]
+# Scoped opaque credentials are validated by the function, not the JWT gateway.
+verify_jwt = false

@@ -1,0 +1,25 @@
+begin;
+insert into auth.users(id) values('00000000-0000-4000-8000-000000000003'),('00000000-0000-4000-8000-000000000004') on conflict do nothing;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003',true);
+do $$ declare item jsonb:='[{"kind":"meal","at":"2026-01-01T12:00:00Z","data":{"description":"Fictício"}}]'; res jsonb; begin
+ res:=public.propose_mcp_records('70000000-0000-4000-8000-000000000001',item);
+ perform public.propose_mcp_records('70000000-0000-4000-8000-000000000001',item);
+ if exists(select 1 from public.health_records) then raise exception 'Proposta gravou registros'; end if;
+ begin perform public.propose_mcp_records('70000000-0000-4000-8000-000000000001',jsonb_set(item,'{0,data,description}','"Alterado"')); raise exception 'Conflito aceito'; exception when raise_exception then if sqlerrm='Conflito aceito' then raise; end if; end;
+ perform set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000004',true);
+ if exists(select 1 from public.mcp_record_proposals) then raise exception 'Outra conta leu proposta'; end if;
+ begin perform public.decide_mcp_records('70000000-0000-4000-8000-000000000001',true); raise exception 'Outra conta aprovou'; exception when raise_exception then if sqlerrm='Outra conta aprovou' then raise; end if; end;
+ perform set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003',true);
+ res:=public.decide_mcp_records('70000000-0000-4000-8000-000000000001',true);
+ perform public.decide_mcp_records('70000000-0000-4000-8000-000000000001',true);
+ if (res->>'inserted')::int<>1 or (select count(*) from public.health_records)<>1 then raise exception 'Aprovação não idempotente'; end if;
+ perform public.propose_mcp_records('70000000-0000-4000-8000-000000000002',item||'[{"kind":"medication","at":"2026-01-01T12:00:00Z","data":{"title":"Fictício","status":"Inválido"}}]'::jsonb);
+ begin perform public.decide_mcp_records('70000000-0000-4000-8000-000000000002',true); raise exception 'Item inválido aceito'; exception when raise_exception then if sqlerrm='Item inválido aceito' then raise; end if; end;
+ if (select count(*) from public.health_records)<>1 then raise exception 'Aprovação parcial'; end if;
+ perform public.decide_mcp_records('70000000-0000-4000-8000-000000000002',false);
+ if (select status from public.mcp_record_proposals where id='70000000-0000-4000-8000-000000000002')<>'rejected' then raise exception 'Rejeição não registrada'; end if;
+end $$;
+select set_config('request.jwt.claim.sub','',true);
+do $$ begin begin perform public.propose_mcp_records('70000000-0000-4000-8000-000000000004','[]'); raise exception 'Sem sessão aceito'; exception when raise_exception then if sqlerrm='Sem sessão aceito' then raise; end if; end; end $$;
+rollback;

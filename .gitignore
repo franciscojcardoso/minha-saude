@@ -4,3 +4,9 @@ dist/
 .env.*
 !.env.example
 *.local
+
+public/ocr/
+
+# Browser test artifacts
+test-results/
+playwright-report/

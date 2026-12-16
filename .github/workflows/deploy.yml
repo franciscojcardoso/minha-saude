@@ -1,11 +1,13 @@
-name: Build
+name: Verificações
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
 jobs:
-  build:
+  frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,7 +16,58 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
       - run: npm test
+      - run: npm run test:browser
       - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
         env:
-          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: minha_saude_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d minha_saude_test"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: test-only
+      PGDATABASE: minha_saude_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar simulação de Auth e Storage
+        run: psql -v ON_ERROR_STOP=1 -f tests/postgres-bootstrap.sql
+      - name: Aplicar migrações
+        run: for file in supabase/migrations/*.sql; do psql -v ON_ERROR_STOP=1 -f "$file"; done
+      - name: Testar dados fictícios e isolamento
+        run: |
+          for file in tests/database-smoke.sql tests/document-provenance.sql tests/push-smoke.sql tests/backup-export.sql tests/backup-restore.sql tests/backup-import-ledger.sql tests/legacy-import.sql tests/restore-staging.sql tests/restore-document-finish.sql tests/restore-lifecycle.sql tests/restore-retry.sql tests/mcp-proposals.sql tests/mcp-scoped-tokens.sql tests/mcp-scoped-reads.sql tests/mcp-routine-proposals.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$file"
+          done
+  edge-functions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno check --frozen --node-modules-dir=none supabase/functions/health-documents/index.ts supabase/functions/push-notifications/index.ts supabase/functions/health-mcp/index.ts
+        env:
+          DENO_NO_PACKAGE_JSON: 1
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

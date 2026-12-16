@@ -1,0 +1,10 @@
+import {describe,expect,it} from 'vitest';
+import {addDays,fortalezaInstant,slotsForDate,validateRoutine,createMedicationCalendar,type Routine,type Dose} from './model';
+const routine:Routine={id:'r1',title:'Exemplo',quantity:'',times:['08:00','20:00'],days:[1,2,3,4,5],start_date:'2026-12-14',end_date:'2026-12-18',active:true,notes:''};
+describe('agenda em Fortaleza',()=>{
+ it('converte horário e respeita dia e limites inclusive',()=>{expect(fortalezaInstant('2026-12-14','08:00')).toBe('2026-12-14T11:00:00.000Z');expect(slotsForDate('2026-12-14',[routine],[])).toHaveLength(2);expect(slotsForDate('2026-12-19',[routine],[])).toHaveLength(0);expect(addDays('2026-12-31',1)).toBe('2027-01-01')});
+ it('mantém confirmação e snapshot quando rotina foi pausada ou editada',()=>{const d:Dose={id:'d',routine_id:'r1',scheduled_at:'2026-12-14T11:00:00Z',confirmed_at:'2026-12-14T11:02:00Z',record_id:'x',title_snapshot:'Nome antigo',quantity_snapshot:'Dose anterior'};const slots=slotsForDate('2026-12-14',[{...routine,active:false,title:'Nome novo'}],[d]);expect(slots).toHaveLength(1);expect(slots[0].title).toBe('Nome antigo');expect(slots[0].dose?.id).toBe('d')});
+ it('ordena ocorrências do mesmo horário pelo nome',()=>{const list=slotsForDate('2026-12-14',[routine,{...routine,id:'r2',title:'Abacate',times:['08:00']}],[]);expect(list.map(x=>x.title)).toEqual(['Abacate','Exemplo','Exemplo'])});
+ it('gera calendário privado recorrente sem nome nem dose',()=>{const ics=createMedicationCalendar([routine],'https://example.test/app/',new Date('2026-12-01T00:00:00Z'));expect(ics).toContain('DTSTART:20261214T110000Z');expect(ics).toContain('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20261219T025959Z');expect(ics).toContain('CLASS:PRIVATE');expect(ics).not.toContain('Exemplo');expect(ics).toContain('TRIGGER:PT0S')});
+ it('rejeita horários inválidos e duplicados',()=>{expect(validateRoutine({...routine,times:['25:00']})).toBeTruthy();expect(validateRoutine({...routine,times:['08:00','08:00']})).toBeTruthy();expect(validateRoutine(routine)).toBeNull()});
+});

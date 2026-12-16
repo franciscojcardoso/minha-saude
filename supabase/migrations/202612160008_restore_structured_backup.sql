@@ -1,0 +1,48 @@
+-- Restores a document-free backup only into an empty account, atomically.
+-- Object restoration requires a separate coordinated storage workflow.
+create or replace function public.restore_structured_backup(p_backup jsonb)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare v_owner uuid:=auth.uid(); v_counts jsonb; v_records jsonb; v_routines jsonb;
+begin
+ if v_owner is null then raise exception 'Autenticação obrigatória'; end if;
+ if p_backup is null or pg_catalog.octet_length(p_backup::text)>8388608 or p_backup->>'version' is distinct from '1' or p_backup->>'timezone' is distinct from 'America/Fortaleza' then raise exception 'Backup inválido'; end if;
+ if pg_catalog.jsonb_typeof(p_backup->'records') is distinct from 'array' or pg_catalog.jsonb_typeof(p_backup->'routines') is distinct from 'array' or pg_catalog.jsonb_typeof(p_backup->'doses') is distinct from 'array' or pg_catalog.jsonb_typeof(p_backup->'documents') is distinct from 'array' or pg_catalog.jsonb_typeof(p_backup->'document_links') is distinct from 'array' then raise exception 'Backup inválido'; end if;
+ if pg_catalog.jsonb_array_length(p_backup->'records')>50000 or pg_catalog.jsonb_array_length(p_backup->'routines')>5000 or pg_catalog.jsonb_array_length(p_backup->'doses')>50000 or pg_catalog.jsonb_array_length(p_backup->'document_links')>50000 or pg_catalog.jsonb_array_length(p_backup->'documents')<>0 then raise exception 'Backup não suportado'; end if;
+ -- Serialize restorations for this account. Unique constraints and FKs remain final concurrency guards.
+ perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('restore:'||v_owner::text,0));
+ -- Prevent other writers from populating this account between the empty check and inserts.
+ lock table public.health_records, public.medication_routines, public.medication_doses, public.health_documents, public.record_document_links in share row exclusive mode;
+ if exists(select 1 from public.health_records where owner_id=v_owner) or exists(select 1 from public.medication_routines where owner_id=v_owner) or exists(select 1 from public.medication_doses where owner_id=v_owner) or exists(select 1 from public.health_documents where owner_id=v_owner) or exists(select 1 from public.record_document_links where owner_id=v_owner) then raise exception 'A conta precisa estar vazia para restaurar'; end if;
+ if exists(select 1 from pg_catalog.jsonb_array_elements(p_backup->'doses') x group by (x->>'id')::uuid having count(*)>1) or exists(select 1 from pg_catalog.jsonb_array_elements(p_backup->'document_links') x group by (x->>'id')::uuid having count(*)>1) then raise exception 'Identificadores duplicados'; end if;
+ -- All referenced records and routines must be included in the submitted backup.
+ if exists (
+  select 1 from pg_catalog.jsonb_array_elements(p_backup->'doses') d
+  left join pg_catalog.jsonb_array_elements(p_backup->'records') r on r->>'id'=d->>'record_id'
+  left join pg_catalog.jsonb_array_elements(p_backup->'routines') t on t->>'id'=d->>'routine_id'
+  where r is null or r->>'kind' is distinct from 'medication' or r->'data'->>'status' is distinct from 'Tomado' or d->>'confirmed_at' is null or t is null
+ ) then raise exception 'Confirmação inválida no backup'; end if;
+ if exists (
+  select 1 from pg_catalog.jsonb_array_elements(p_backup->'document_links') l
+  left join pg_catalog.jsonb_array_elements(p_backup->'records') r on r->>'id'=l->>'record_id'
+  where l->>'document_id' is not null or r is null
+ ) then raise exception 'Vínculo inválido no backup'; end if;
+ select coalesce(pg_catalog.jsonb_object_agg(x->>'id',pg_catalog.gen_random_uuid()),'{}'::jsonb) into v_records from pg_catalog.jsonb_array_elements(p_backup->'records') x;
+ select coalesce(pg_catalog.jsonb_object_agg(x->>'id',pg_catalog.gen_random_uuid()),'{}'::jsonb) into v_routines from pg_catalog.jsonb_array_elements(p_backup->'routines') x;
+ if (select count(*) from pg_catalog.jsonb_object_keys(v_records)) <> pg_catalog.jsonb_array_length(p_backup->'records') or (select count(*) from pg_catalog.jsonb_object_keys(v_routines)) <> pg_catalog.jsonb_array_length(p_backup->'routines') then raise exception 'Identificadores duplicados'; end if;
+ insert into public.medication_routines(id,owner_id,title,quantity,times,days,start_date,end_date,active,notes,created_at,updated_at)
+ select (v_routines->>x.id::text)::uuid,v_owner,x.title,x.quantity,x.times,x.days,x.start_date,x.end_date,x.active,x.notes,x.created_at,x.updated_at
+ from pg_catalog.jsonb_to_recordset(p_backup->'routines') as x(id uuid,title text,quantity text,times text[],days integer[],start_date date,end_date date,active boolean,notes text,created_at timestamptz,updated_at timestamptz);
+ insert into public.health_records(id,owner_id,kind,at,observed_date,data,created_at,updated_at)
+ select (v_records->>x.id::text)::uuid,v_owner,x.kind,x.at,x.observed_date,x.data,x.created_at,x.updated_at
+ from pg_catalog.jsonb_to_recordset(p_backup->'records') as x(id uuid,kind text,at timestamptz,observed_date date,data jsonb,created_at timestamptz,updated_at timestamptz);
+ insert into public.medication_doses(id,owner_id,routine_id,scheduled_at,confirmed_at,record_id,title_snapshot,quantity_snapshot)
+ select pg_catalog.gen_random_uuid(),v_owner,(v_routines->>x.routine_id::text)::uuid,x.scheduled_at,x.confirmed_at,(v_records->>x.record_id::text)::uuid,x.title_snapshot,x.quantity_snapshot
+ from pg_catalog.jsonb_to_recordset(p_backup->'doses') as x(id uuid,routine_id uuid,scheduled_at timestamptz,confirmed_at timestamptz,record_id uuid,title_snapshot text,quantity_snapshot text);
+ insert into public.record_document_links(id,owner_id,record_id,document_id,page_number,source_excerpt,created_at)
+ select pg_catalog.gen_random_uuid(),v_owner,(v_records->>x.record_id::text)::uuid,null,x.page_number,x.source_excerpt,x.created_at
+ from pg_catalog.jsonb_to_recordset(p_backup->'document_links') as x(id uuid,record_id uuid,page_number integer,source_excerpt text,created_at timestamptz);
+ v_counts:=pg_catalog.jsonb_build_object('records',pg_catalog.jsonb_array_length(p_backup->'records'),'routines',pg_catalog.jsonb_array_length(p_backup->'routines'),'doses',pg_catalog.jsonb_array_length(p_backup->'doses'),'document_links',pg_catalog.jsonb_array_length(p_backup->'document_links'));
+ return v_counts;
+end $$;
+revoke all on function public.restore_structured_backup(jsonb) from public,anon;
+grant execute on function public.restore_structured_backup(jsonb) to authenticated;

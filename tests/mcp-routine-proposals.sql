@@ -1,0 +1,44 @@
+begin;
+insert into auth.users(id) values('00000000-0000-4000-8000-000000000003'),('00000000-0000-4000-8000-000000000004') on conflict do nothing;
+insert into public.medication_routines(id,owner_id,title,quantity,times,days,start_date,end_date,active,notes) values('70000000-0000-4000-8000-000000000015','00000000-0000-4000-8000-000000000003','Rotina fictícia','1',array['08:00'],array[1,2,3],'2026-01-01','2027-01-01',false,'Observação existente');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003',true);
+select public.issue_mcp_token(repeat('e',64),'Teste',true);
+reset role;
+set local role service_role;
+select set_config('request.jwt.claim.role','service_role',true);
+do $$ declare payload jsonb:='[{"id":"70000000-0000-4000-8000-000000000015","title":"Rotina alterada","quantity":"2","times":["09:00"],"days":[1,2]}]'; begin
+ perform public.propose_mcp_routines_scoped(repeat('e',64),'70000000-0000-4000-8000-000000000001',payload);
+ perform public.propose_mcp_routines_scoped(repeat('e',64),'70000000-0000-4000-8000-000000000001',payload);
+ if (select title from public.medication_routines where id='70000000-0000-4000-8000-000000000015')<>'Rotina fictícia' then raise exception 'Proposta mudou rotina'; end if;
+ begin perform public.propose_mcp_routines_scoped(repeat('e',64),'70000000-0000-4000-8000-000000000002','[{"title":"Sem início","quantity":"1","times":["08:00"],"days":[1]}]');raise exception 'Rotina sem início aceita';exception when raise_exception then if sqlerrm='Rotina sem início aceita' then raise;end if;end;
+end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000004',true);
+do $$ begin if exists(select 1 from public.mcp_routine_proposals) then raise exception 'Outra conta leu proposta';end if;begin perform public.decide_mcp_routines('70000000-0000-4000-8000-000000000001',true);raise exception 'Outra conta aprovou';exception when raise_exception then if sqlerrm='Outra conta aprovou' then raise;end if;end;end $$;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003',true);
+do $$ declare result jsonb; begin
+ result:=public.decide_mcp_routines('70000000-0000-4000-8000-000000000001',true);
+ perform public.decide_mcp_routines('70000000-0000-4000-8000-000000000001',true);
+ if (result->>'applied')::int<>1 or not exists(select 1 from public.medication_routines where id='70000000-0000-4000-8000-000000000015' and title='Rotina alterada' and start_date='2026-01-01' and end_date='2027-01-01' and notes='Observação existente' and active=false) or exists(select 1 from public.medication_doses) then raise exception 'Preservação ou idempotência falhou';end if;
+end $$;
+reset role;
+set local role service_role;
+select public.propose_mcp_routines_scoped(repeat('e',64),'70000000-0000-4000-8000-000000000003','[{"id":"70000000-0000-4000-8000-000000000015","title":"Nova sugestão","quantity":"3","times":["09:00"],"days":[1]}]');
+reset role;
+set local role authenticated;
+update public.medication_routines set notes='Alteração posterior' where id='70000000-0000-4000-8000-000000000015';
+do $$ begin begin perform public.decide_mcp_routines('70000000-0000-4000-8000-000000000003',true);raise exception 'Alteração concorrente ignorada';exception when raise_exception then if sqlerrm='Alteração concorrente ignorada' then raise;end if;end; if not exists(select 1 from public.medication_routines where id='70000000-0000-4000-8000-000000000015' and title='Rotina alterada' and notes='Alteração posterior') then raise exception 'Alteração foi sobrescrita';end if;end $$;
+reset role;
+set local role service_role;
+select public.propose_mcp_routines_scoped(repeat('e',64),'70000000-0000-4000-8000-000000000004','[{"title":"Nova rotina","quantity":"1","times":["20:00"],"days":[0,1],"startDate":"2026-02-01"}]');
+select public.propose_mcp_routines_scoped(repeat('e',64),'70000000-0000-4000-8000-000000000005','[{"title":"Outra rotina","quantity":"1","times":["20:00"],"days":[0,1],"startDate":"2026-02-01"}]');
+reset role;
+set local role authenticated;
+do $$ begin
+ perform public.decide_mcp_routines('70000000-0000-4000-8000-000000000004',true);
+ perform public.decide_mcp_routines('70000000-0000-4000-8000-000000000005',false);
+ if not exists(select 1 from public.medication_routines where title='Nova rotina' and active and start_date='2026-02-01') or exists(select 1 from public.medication_routines where title='Outra rotina') or exists(select 1 from public.medication_doses) then raise exception 'Criação ou rejeição inválida'; end if;
+end $$;
+rollback;

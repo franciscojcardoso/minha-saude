@@ -5,13 +5,15 @@ export type Kind =
   | 'exam'
   | 'exercise'
   | 'medication'
-  | 'wellbeing';
+  | 'wellbeing'
+  | 'meal';
 
 export type RecordItem = {
   id: string;
   kind: Kind;
   at: string;
   updatedAt?: string;
+  dateOnly?: boolean;
   data: Record<string, string>;
 };
 
@@ -166,6 +168,10 @@ export const categories: Record<Kind, { label: string; fields: Field[] }> = {
       },
     ],
   },
+  meal: {
+    label: 'Alimentação',
+    fields: [{ key: 'description', label: 'Refeição', required: true }],
+  },
   wellbeing: {
     label: 'Bem-estar',
     fields: [
@@ -209,6 +215,31 @@ export function describe(r: RecordItem): string {
     .join(' · ');
 }
 
+/** A date-only record has no implied hour or timezone. */
+export function formatRecordDate(record:Pick<RecordItem,'at'|'dateOnly'>):string {
+  if(record.dateOnly) { const [year,month,day]=record.at.split('-'); return `${day}/${month}/${year} · hora não informada`; }
+  return new Date(record.at).toLocaleString('pt-BR');
+}
+
+/** Date-only values are calendar days, not midnight instants. */
+export function recordCalendarDate(record: Pick<RecordItem, 'at' | 'dateOnly'>): string {
+  return record.dateOnly ? record.at : getFortalezaDateKey(new Date(record.at));
+}
+export function recordHasOccurred(record: Pick<RecordItem, 'at' | 'dateOnly'>, now = new Date()): boolean {
+  return record.dateOnly ? record.at <= getFortalezaDateKey(now) : new Date(record.at).getTime() <= now.getTime();
+}
+export function recordIsOverdue(record: Pick<RecordItem, 'at' | 'dateOnly'>, now = new Date()): boolean {
+  return record.dateOnly ? record.at < getFortalezaDateKey(now) : new Date(record.at).getTime() < now.getTime();
+}
+export function recordInPeriod(record: Pick<RecordItem, 'at' | 'dateOnly'>, days: number, now = new Date()): boolean {
+  if (!days) return true;
+  if (!record.dateOnly) return inPeriod(record.at, days, now.getTime());
+  return record.at >= getFortalezaDateKey(new Date(now.getTime() - days * 86400000)) && record.at <= getFortalezaDateKey(now);
+}
+/** Date-only observations are plotted at the beginning of their calendar day for layout only. */
+export function recordPlotTime(record: Pick<RecordItem, 'at' | 'dateOnly'>): number {
+  return Date.parse(record.dateOnly ? `${record.at}T03:00:00Z` : record.at);
+}
 export function inPeriod(at: string, days: number, now = Date.now()): boolean {
   const t = new Date(at).getTime();
   return !days || (t <= now && t >= now - days * 86400000);
@@ -353,13 +384,14 @@ export function generateIcsForSchedules(schedules: MedicationSchedule[]): string
       lines.push(
         'BEGIN:VEVENT',
         `UID:${s.id}-${hhmm}@minha-saude`,
-        `SUMMARY:Medicamento: ${s.name}${s.dose ? ' (' + s.dose + ')' : ''}`,
-        `DESCRIPTION:${(s.notes || 'Lembrete de medicação - confirme no Minha Saúde após tomar.').replace(/\n/g, '\\n')}`,
+        'SUMMARY:Minha Saúde · Lembrete de medicamento',
+        'CLASS:PRIVATE',
+        'DESCRIPTION:Há um horário na sua agenda. Abra o Minha Saúde para conferir.',
         `DTSTART;TZID=America/Fortaleza:${today}T${hhmm}00`,
         'RRULE:FREQ=DAILY',
         'BEGIN:VALARM',
         'ACTION:DISPLAY',
-        `DESCRIPTION:Horário de ${s.name}`,
+        'DESCRIPTION:Há um horário na sua agenda.',
         'TRIGGER:-PT0M',
         'END:VALARM',
         'END:VEVENT'
