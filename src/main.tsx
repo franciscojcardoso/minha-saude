@@ -1811,7 +1811,7 @@ function App() {
                     )}
                   </Group>
 
-                  {view === 'pressure' && pressureSeries.length >= 2 && (
+                  {view === 'pressure' && (
                     <Card>
                       <Group justify="space-between" mb="xs" wrap="wrap" gap="xs">
                         <Title order={3} size="h4">
@@ -1821,7 +1821,24 @@ function App() {
                           Referência: 120/80 mmHg
                         </Badge>
                       </Group>
-                      <PressureTrendChart points={pressureSeries} />
+                      {pressureSeries.length >= 2 ? (
+                        <PressureTrendChart points={pressureSeries} />
+                      ) : (
+                        <Group justify="space-between" align="center" wrap="wrap" gap="sm" py="xs">
+                          <Text size="sm" c="dimmed">
+                            Adicione pelo menos 2 medições de pressão arterial para visualizar o
+                            gráfico de evolução (Sistólica × Diastólica).
+                          </Text>
+                          <Button
+                            size="xs"
+                            variant="light"
+                            leftSection={<Plus size={14} />}
+                            onClick={() => showForm('pressure')}
+                          >
+                            Registrar pressão
+                          </Button>
+                        </Group>
+                      )}
                     </Card>
                   )}
 
