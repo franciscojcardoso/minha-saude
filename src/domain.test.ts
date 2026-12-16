@@ -12,7 +12,11 @@ import {
   generateIcsForSchedules,
   partitionStoreByMonth,
   assembleStoreFromPartitions,
+  computeGlucoseStats,
+  computePressureStats,
+  exportRecordsToCsv,
   type MedicationSchedule,
+  type RecordItem,
 } from './domain';
 
 describe('regras de registros', () => {
@@ -147,5 +151,35 @@ describe('regras de registros', () => {
     expect(merged.records).toHaveLength(1);
     expect(merged.records[0].id).toBe('leg_1');
     expect(merged.records[0].at).toBe('2026-12-15T07:00:00-03:00');
+  });
+
+  it('calcula estatísticas de glicemia (TIR), pressão arterial e gera CSV válido', () => {
+    const now = Date.parse('2026-12-16T15:00:00Z');
+    const recs: RecordItem[] = [
+      { id: 'g1', kind: 'glucose' as const, at: '2026-12-16T08:00:00Z', data: { value: '65', context: 'Em jejum' } },
+      { id: 'g2', kind: 'glucose' as const, at: '2026-12-16T10:00:00Z', data: { value: '120', context: 'Em jejum' } },
+      { id: 'g3', kind: 'glucose' as const, at: '2026-12-16T12:00:00Z', data: { value: '200', context: 'Após o almoço' } },
+      { id: 'g4', kind: 'glucose' as const, at: '2026-12-16T14:00:00Z', data: { value: '135', context: 'Após o almoço' } },
+      { id: 'p1', kind: 'pressure' as const, at: '2026-12-16T09:00:00Z', data: { systolic: '120', diastolic: '80', pulse: '70' } },
+      { id: 'p2', kind: 'pressure' as const, at: '2026-12-16T13:00:00Z', data: { systolic: '130', diastolic: '84', pulse: '74' } },
+    ];
+
+    const gStats = computeGlucoseStats(recs, 30, 70, 180, now);
+    expect(gStats.count).toBe(4);
+    expect(gStats.belowPct).toBe(25);
+    expect(gStats.inRangePct).toBe(50);
+    expect(gStats.abovePct).toBe(25);
+    expect(gStats.fastingAvg).toBe(93);
+
+    const pStats = computePressureStats(recs, 30, now);
+    expect(pStats.count).toBe(2);
+    expect(pStats.avgSystolic).toBe(125);
+    expect(pStats.avgDiastolic).toBe(82);
+    expect(pStats.avgPulse).toBe(72);
+
+    const csv = exportRecordsToCsv(recs, 30, now);
+    expect(csv.startsWith('\uFEFF"Data/Hora";"Categoria"')).toBe(true);
+    expect(csv).toContain('Diabetes');
+    expect(csv).toContain('Pressão arterial');
   });
 });

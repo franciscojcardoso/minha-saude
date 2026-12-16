@@ -567,3 +567,157 @@ export function assembleStoreFromPartitions(
     deletedIds: meta.deletedIds && typeof meta.deletedIds === 'object' ? meta.deletedIds : {},
   };
 }
+
+export type GlucoseStats = {
+  count: number;
+  avg: number;
+  min: number;
+  max: number;
+  stdDev: number;
+  belowCount: number;
+  inRangeCount: number;
+  aboveCount: number;
+  belowPct: number;
+  inRangePct: number;
+  abovePct: number;
+  fastingAvg: number | null;
+  otherAvg: number | null;
+};
+
+/** Estatísticas descritivas de glicemia (padrão Nightscout TIR 70-180 mg/dL). */
+export function computeGlucoseStats(
+  records: RecordItem[],
+  days: number,
+  targetMin = 70,
+  targetMax = 180,
+  now = Date.now()
+): GlucoseStats {
+  const items = records.filter(
+    (r) => r.kind === 'glucose' && inPeriod(r.at, days, now) && Number(r.data.value) > 0
+  );
+  const values = items.map((r) => Number(r.data.value));
+  const count = values.length;
+  if (count === 0) {
+    return {
+      count: 0,
+      avg: 0,
+      min: 0,
+      max: 0,
+      stdDev: 0,
+      belowCount: 0,
+      inRangeCount: 0,
+      aboveCount: 0,
+      belowPct: 0,
+      inRangePct: 0,
+      abovePct: 0,
+      fastingAvg: null,
+      otherAvg: null,
+    };
+  }
+  const sum = values.reduce((a, b) => a + b, 0);
+  const avg = Math.round(sum / count);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const variance = values.reduce((acc, v) => acc + (v - avg) ** 2, 0) / count;
+  const stdDev = Math.round(Math.sqrt(variance));
+
+  const belowCount = values.filter((v) => v < targetMin).length;
+  const aboveCount = values.filter((v) => v > targetMax).length;
+  const inRangeCount = count - belowCount - aboveCount;
+
+  const belowPct = Math.round((belowCount / count) * 100);
+  const abovePct = Math.round((aboveCount / count) * 100);
+  const inRangePct = Math.max(0, 100 - belowPct - abovePct);
+
+  const fastingVals = items
+    .filter((r) => r.data.context === 'Em jejum')
+    .map((r) => Number(r.data.value));
+  const otherVals = items
+    .filter((r) => r.data.context !== 'Em jejum')
+    .map((r) => Number(r.data.value));
+
+  return {
+    count,
+    avg,
+    min,
+    max,
+    stdDev,
+    belowCount,
+    inRangeCount,
+    aboveCount,
+    belowPct,
+    inRangePct,
+    abovePct,
+    fastingAvg: fastingVals.length
+      ? Math.round(fastingVals.reduce((a, b) => a + b, 0) / fastingVals.length)
+      : null,
+    otherAvg: otherVals.length
+      ? Math.round(otherVals.reduce((a, b) => a + b, 0) / otherVals.length)
+      : null,
+  };
+}
+
+export type PressureStats = {
+  count: number;
+  avgSystolic: number;
+  avgDiastolic: number;
+  avgPulse: number | null;
+  minSystolic: number;
+  maxSystolic: number;
+  minDiastolic: number;
+  maxDiastolic: number;
+};
+
+/** Estatísticas descritivas de pressão arterial no período. */
+export function computePressureStats(
+  records: RecordItem[],
+  days: number,
+  now = Date.now()
+): PressureStats {
+  const items = records.filter(
+    (r) =>
+      r.kind === 'pressure' &&
+      inPeriod(r.at, days, now) &&
+      Number(r.data.systolic) > 0 &&
+      Number(r.data.diastolic) > 0
+  );
+  const count = items.length;
+  if (count === 0) {
+    return {
+      count: 0,
+      avgSystolic: 0,
+      avgDiastolic: 0,
+      avgPulse: null,
+      minSystolic: 0,
+      maxSystolic: 0,
+      minDiastolic: 0,
+      maxDiastolic: 0,
+    };
+  }
+  const sys = items.map((r) => Number(r.data.systolic));
+  const dia = items.map((r) => Number(r.data.diastolic));
+  const pulses = items.map((r) => Number(r.data.pulse)).filter((p) => p > 0);
+
+  return {
+    count,
+    avgSystolic: Math.round(sys.reduce((a, b) => a + b, 0) / count),
+    avgDiastolic: Math.round(dia.reduce((a, b) => a + b, 0) / count),
+    avgPulse: pulses.length ? Math.round(pulses.reduce((a, b) => a + b, 0) / pulses.length) : null,
+    minSystolic: Math.min(...sys),
+    maxSystolic: Math.max(...sys),
+    minDiastolic: Math.min(...dia),
+    maxDiastolic: Math.max(...dia),
+  };
+}
+
+/** Exporta registros do período para CSV (UTF-8 com BOM para Excel/Sheets). */
+export function exportRecordsToCsv(records: RecordItem[], days: number, now = Date.now()): string {
+  const filtered = records.filter((r) => inPeriod(r.at, days, now));
+  const esc = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
+  const header = ['Data/Hora', 'Categoria', 'Detalhes', 'Observações'].map(esc).join(';');
+  const rows = filtered.map((r) => {
+    const dt = new Date(r.at).toLocaleString('pt-BR', { timeZone: 'America/Fortaleza' });
+    return [dt, categories[r.kind].label, describe(r), r.data.notes ?? ''].map(esc).join(';');
+  });
+  return '\uFEFF' + [header, ...rows].join('\r\n');
+}

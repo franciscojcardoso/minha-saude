@@ -9,6 +9,7 @@ import {
   Burger,
   Button,
   Card,
+  ColorSwatch,
   Container,
   Divider,
   Group,
@@ -18,6 +19,7 @@ import {
   Paper,
   PasswordInput,
   Progress,
+  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
@@ -43,25 +45,33 @@ import {
   Cloud,
   Download,
   Droplet,
+  FileSpreadsheet,
+  FileText,
   FlaskConical,
   FolderOpen,
   Footprints,
   HeartPulse,
   LayoutDashboard,
   Moon,
+  Palette,
   Pencil,
   Pill,
   Plus,
+  Printer,
   RefreshCw,
   Search,
+  Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
   categories,
+  computeGlucoseStats,
+  computePressureStats,
   confirmDoseAtomic,
   createEmptyStore,
   describe,
+  exportRecordsToCsv,
   generateIcsForSchedules,
   getDailyDoseStatuses,
   getFortalezaDateKey,
@@ -88,7 +98,14 @@ import {
   syncWithGitRepo,
   type GitRepoSyncConfig,
 } from './storage';
-import { theme } from './theme';
+import {
+  ACCENT_OPTIONS,
+  buildAppTheme,
+  getAccentHex,
+  loadAppearancePrefs,
+  saveAppearancePrefs,
+  type AppearancePrefs,
+} from './theme';
 import './style.css';
 
 const icons: Record<Kind, React.ComponentType<{ size?: number }>> = {
@@ -111,7 +128,7 @@ const kindColors: Record<Kind, string> = {
   wellbeing: 'grape',
 };
 
-type View = Kind | 'dashboard' | 'documents' | 'history' | 'sync';
+type View = Kind | 'dashboard' | 'documents' | 'history' | 'reports' | 'sync';
 
 const viewLabel = (v: View) =>
   v === 'dashboard'
@@ -120,9 +137,11 @@ const viewLabel = (v: View) =>
       ? 'Documentos'
       : v === 'history'
         ? 'Histórico completo'
-        : v === 'sync'
-          ? 'Sincronização Git'
-          : categories[v].label;
+        : v === 'reports'
+          ? 'Relatórios médicos'
+          : v === 'sync'
+            ? 'Sincronização e Aparência'
+            : categories[v].label;
 
 function downloadFile(filename: string, content: string, mime = 'application/json') {
   const blob = new Blob([content], { type: mime });
@@ -155,11 +174,24 @@ function formatDateKeyLong(dateKey: string): string {
 function App() {
   const [store, setStore] = useState<AppStore>(() => createEmptyStore());
   const [gitCfg, setGitCfg] = useState<GitRepoSyncConfig>(() => loadGitConfig());
+  const [prefs, setPrefs] = useState<AppearancePrefs>(() => loadAppearancePrefs());
   const [view, setView] = useState<View>('dashboard');
+  const [reportDays, setReportDays] = useState('30');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [navOpened, { toggle: toggleNav, close: closeNav }] = useDisclosure(false);
+
+  const appTheme = useMemo(() => buildAppTheme(prefs.accent), [prefs.accent]);
+  const accentHex = useMemo(() => getAccentHex(prefs.accent), [prefs.accent]);
+
+  const updatePrefs = (patch: Partial<AppearancePrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveAppearancePrefs(next);
+      return next;
+    });
+  };
 
   // Data selecionada na Agenda de Medicamentos
   const [agendaDateKey, setAgendaDateKey] = useState(() => getFortalezaDateKey());
@@ -494,7 +526,7 @@ function App() {
     () =>
       records
         .filter((r) => r.kind === 'glucose' && Number(r.data.value) > 0)
-        .slice(0, 12)
+        .slice(0, 14)
         .reverse()
         .map((r) => ({
           label: new Date(r.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
@@ -502,6 +534,41 @@ function App() {
         })),
     [records]
   );
+
+  const pressureSeries = useMemo(
+    () =>
+      records
+        .filter(
+          (r) =>
+            r.kind === 'pressure' &&
+            Number(r.data.systolic) > 0 &&
+            Number(r.data.diastolic) > 0
+        )
+        .slice(0, 14)
+        .reverse()
+        .map((r) => ({
+          label: new Date(r.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
+          systolic: Number(r.data.systolic),
+          diastolic: Number(r.data.diastolic),
+          pulse: Number(r.data.pulse) > 0 ? Number(r.data.pulse) : undefined,
+        })),
+    [records]
+  );
+
+  const reportDaysNum = Number(reportDays) || 0;
+  const reportGlucoseStats = useMemo(
+    () => computeGlucoseStats(records, reportDaysNum),
+    [records, reportDaysNum]
+  );
+  const reportPressureStats = useMemo(
+    () => computePressureStats(records, reportDaysNum),
+    [records, reportDaysNum]
+  );
+  const reportRecords = useMemo(
+    () => records.filter((r) => inPeriod(r.at, reportDaysNum)),
+    [records, reportDaysNum]
+  );
+  const dashGlucoseStats = useMemo(() => computeGlucoseStats(records, 30), [records]);
 
   const navigate = (next: View) => {
     setView(next);
@@ -511,7 +578,7 @@ function App() {
   };
 
   return (
-    <MantineProvider theme={theme}>
+    <MantineProvider theme={appTheme} forceColorScheme={prefs.colorScheme}>
       <a className="skip-link" href="#content">
         Pular para o conteúdo
       </a>
@@ -609,6 +676,13 @@ function App() {
               Arquivos e dados
             </Text>
             <NavLink
+              label="Relatórios médicos"
+              leftSection={<FileText size={17} />}
+              active={view === 'reports'}
+              onClick={() => navigate('reports')}
+              style={{ borderRadius: 8 }}
+            />
+            <NavLink
               label="Documentos"
               leftSection={<FolderOpen size={17} />}
               active={view === 'documents'}
@@ -623,7 +697,7 @@ function App() {
               style={{ borderRadius: 8 }}
             />
             <NavLink
-              label="Sincronização Git"
+              label="Sincronização e Cores"
               leftSection={<Cloud size={17} />}
               active={view === 'sync'}
               onClick={() => navigate('sync')}
@@ -861,10 +935,64 @@ function App() {
 
                   {glucoseSeries.length >= 2 && (
                     <Card>
-                      <Title order={3} size="h4" mb="sm">
-                        Tendência recente de glicemia (mg/dL)
-                      </Title>
-                      <AccessibleSparkline points={glucoseSeries} unit="mg/dL" />
+                      <Group justify="space-between" mb="xs" wrap="wrap" gap="xs">
+                        <Title order={3} size="h4">
+                          Tendência de glicemia (mg/dL)
+                        </Title>
+                        <Badge variant="light" color="teal" size="sm">
+                          Faixa-alvo: 70–180 mg/dL
+                        </Badge>
+                      </Group>
+                      <AccessibleSparkline
+                        points={glucoseSeries}
+                        unit="mg/dL"
+                        accentHex={accentHex}
+                        targetMin={70}
+                        targetMax={180}
+                      />
+                      {dashGlucoseStats.count > 0 && (
+                        <Box mt="sm">
+                          <Group justify="space-between" mb={4}>
+                            <Text size="xs" c="dimmed">
+                              Tempo na faixa (últimos 30 dias · {dashGlucoseStats.count} medições)
+                            </Text>
+                            <Text size="xs" fw={600} className="tabular-nums">
+                              {dashGlucoseStats.inRangePct}% na faixa
+                            </Text>
+                          </Group>
+                          <Progress.Root size="md" radius="xl">
+                            {dashGlucoseStats.belowPct > 0 && (
+                              <Tooltip label={`Abaixo (<70): ${dashGlucoseStats.belowPct}%`}>
+                                <Progress.Section value={dashGlucoseStats.belowPct} color="red" />
+                              </Tooltip>
+                            )}
+                            {dashGlucoseStats.inRangePct > 0 && (
+                              <Tooltip label={`Na faixa (70–180): ${dashGlucoseStats.inRangePct}%`}>
+                                <Progress.Section value={dashGlucoseStats.inRangePct} color="teal" />
+                              </Tooltip>
+                            )}
+                            {dashGlucoseStats.abovePct > 0 && (
+                              <Tooltip label={`Acima (>180): ${dashGlucoseStats.abovePct}%`}>
+                                <Progress.Section value={dashGlucoseStats.abovePct} color="yellow" />
+                              </Tooltip>
+                            )}
+                          </Progress.Root>
+                        </Box>
+                      )}
+                    </Card>
+                  )}
+
+                  {pressureSeries.length >= 2 && (
+                    <Card>
+                      <Group justify="space-between" mb="xs" wrap="wrap" gap="xs">
+                        <Title order={3} size="h4">
+                          Mapa de pressão arterial (mmHg)
+                        </Title>
+                        <Badge variant="light" color="blue" size="sm">
+                          Referência: 120/80 mmHg
+                        </Badge>
+                      </Group>
+                      <PressureTrendChart points={pressureSeries} />
                     </Card>
                   )}
 
@@ -1173,17 +1301,321 @@ function App() {
                     <RecordList items={selected} edit={showForm} remove={removeRecord} />
                   </Card>
                 </>
+              ) : view === 'reports' ? (
+                <>
+                  <Group justify="space-between" align="center" wrap="wrap" gap="sm" className="no-print">
+                    <Box>
+                      <Title order={2} size="h3">
+                        Relatório para Consulta Médica
+                      </Title>
+                      <Text size="sm" c="dimmed">
+                        Inspirado no Nightscout Reports · pronto para salvar em PDF (A4) ou exportar CSV.
+                      </Text>
+                    </Box>
+                    <Group gap="xs" wrap="wrap">
+                      <Select
+                        size="sm"
+                        value={reportDays}
+                        onChange={(val) => setReportDays(val ?? '30')}
+                        data={[
+                          { value: '7', label: 'Últimos 7 dias' },
+                          { value: '14', label: 'Últimos 14 dias' },
+                          { value: '30', label: 'Últimos 30 dias' },
+                          { value: '90', label: 'Últimos 90 dias' },
+                          { value: '0', label: 'Todo o período' },
+                        ]}
+                        styles={{ input: { width: 170 } }}
+                      />
+                      <Button
+                        variant="default"
+                        size="sm"
+                        leftSection={<FileSpreadsheet size={15} />}
+                        onClick={() =>
+                          downloadFile(
+                            `minha-saude-relatorio-${getFortalezaDateKey()}.csv`,
+                            exportRecordsToCsv(records, reportDaysNum),
+                            'text/csv;charset=utf-8'
+                          )
+                        }
+                      >
+                        Exportar CSV
+                      </Button>
+                      <Button
+                        size="sm"
+                        leftSection={<Printer size={15} />}
+                        onClick={() => window.print()}
+                      >
+                        Imprimir / Salvar PDF
+                      </Button>
+                    </Group>
+                  </Group>
+
+                  <Card className="print-avoid-break">
+                    <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
+                      <Box>
+                        <Title order={2} size="h3">
+                          Minha Saúde — Resumo Clínico Pessoal
+                        </Title>
+                        <Text size="xs" c="dimmed" mt={2}>
+                          Período:{' '}
+                          <strong>
+                            {reportDaysNum === 0 ? 'Todo o histórico' : `Últimos ${reportDaysNum} dias`}
+                          </strong>{' '}
+                          · Gerado em {formatDateKeyLong(todayKey)} (America/Fortaleza)
+                        </Text>
+                      </Box>
+                      <Badge variant="outline" color="gray">
+                        {reportRecords.length} registro(s) no período
+                      </Badge>
+                    </Group>
+                    <Text size="xs" c="dimmed" mt="xs">
+                      Relatório meramente descritivo dos registros pessoais. Não substitui avaliação
+                      médica, diagnóstico ou ajuste de medicação.
+                    </Text>
+                  </Card>
+
+                  <Card className="print-avoid-break">
+                    <Title order={3} size="h4" mb="sm">
+                      1. Glicemia (Faixa-alvo 70–180 mg/dL)
+                    </Title>
+                    {reportGlucoseStats.count > 0 ? (
+                      <Stack gap="sm">
+                        <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Média geral</Text>
+                            <Text size="lg" fw={700} className="tabular-nums">
+                              {reportGlucoseStats.avg} mg/dL
+                            </Text>
+                          </Paper>
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Na faixa (70–180)</Text>
+                            <Text size="lg" fw={700} c="teal" className="tabular-nums">
+                              {reportGlucoseStats.inRangePct}%
+                            </Text>
+                          </Paper>
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Mín / Máx</Text>
+                            <Text size="lg" fw={700} className="tabular-nums">
+                              {reportGlucoseStats.min} / {reportGlucoseStats.max}
+                            </Text>
+                          </Paper>
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Variabilidade (DP)</Text>
+                            <Text size="lg" fw={700} className="tabular-nums">
+                              ±{reportGlucoseStats.stdDev} mg/dL
+                            </Text>
+                          </Paper>
+                        </SimpleGrid>
+
+                        <Group gap="md" wrap="wrap">
+                          <Text size="xs" c="dimmed" className="tabular-nums">
+                            Abaixo (&lt;70): <strong>{reportGlucoseStats.belowPct}%</strong> ({reportGlucoseStats.belowCount}) ·
+                            Na faixa: <strong>{reportGlucoseStats.inRangePct}%</strong> ({reportGlucoseStats.inRangeCount}) ·
+                            Acima (&gt;180): <strong>{reportGlucoseStats.abovePct}%</strong> ({reportGlucoseStats.aboveCount})
+                          </Text>
+                          {reportGlucoseStats.fastingAvg !== null && (
+                            <Text size="xs" c="dimmed" className="tabular-nums">
+                              Média em jejum: <strong>{reportGlucoseStats.fastingAvg} mg/dL</strong>
+                            </Text>
+                          )}
+                        </Group>
+
+                        {glucoseSeries.length >= 2 && (
+                          <AccessibleSparkline
+                            points={glucoseSeries}
+                            unit="mg/dL"
+                            accentHex={accentHex}
+                            targetMin={70}
+                            targetMax={180}
+                          />
+                        )}
+                      </Stack>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        Nenhuma medição de glicemia registrada neste período.
+                      </Text>
+                    )}
+                  </Card>
+
+                  <Card className="print-avoid-break">
+                    <Title order={3} size="h4" mb="sm">
+                      2. Mapa de Pressão Arterial (mmHg)
+                    </Title>
+                    {reportPressureStats.count > 0 ? (
+                      <Stack gap="sm">
+                        <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Média SIS / DIA</Text>
+                            <Text size="lg" fw={700} className="tabular-nums">
+                              {reportPressureStats.avgSystolic}/{reportPressureStats.avgDiastolic} mmHg
+                            </Text>
+                          </Paper>
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Sistólica (mín–máx)</Text>
+                            <Text size="lg" fw={700} className="tabular-nums">
+                              {reportPressureStats.minSystolic}–{reportPressureStats.maxSystolic}
+                            </Text>
+                          </Paper>
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Diastólica (mín–máx)</Text>
+                            <Text size="lg" fw={700} className="tabular-nums">
+                              {reportPressureStats.minDiastolic}–{reportPressureStats.maxDiastolic}
+                            </Text>
+                          </Paper>
+                          <Paper withBorder p="sm" radius="md">
+                            <Text size="xs" c="dimmed">Pulso médio</Text>
+                            <Text size="lg" fw={700} className="tabular-nums">
+                              {reportPressureStats.avgPulse ? `${reportPressureStats.avgPulse} bpm` : '—'}
+                            </Text>
+                          </Paper>
+                        </SimpleGrid>
+
+                        {pressureSeries.length >= 2 && <PressureTrendChart points={pressureSeries} />}
+                      </Stack>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        Nenhuma medição de pressão arterial registrada neste período.
+                      </Text>
+                    )}
+                  </Card>
+
+                  <Card className="print-avoid-break">
+                    <Title order={3} size="h4" mb="sm">
+                      3. Medicamentos em Uso ({store.schedules.filter((s) => s.active).length} rotina(s) ativa(s))
+                    </Title>
+                    {store.schedules.filter((s) => s.active).length > 0 ? (
+                      <Stack gap={6}>
+                        {store.schedules
+                          .filter((s) => s.active)
+                          .map((s) => (
+                            <Text key={s.id} size="sm">
+                              • <strong>{s.name}</strong> {s.dose ? `(${s.dose})` : ''} — Horários:{' '}
+                              <span className="tabular-nums">{s.times.join(', ')}</span>
+                            </Text>
+                          ))}
+                      </Stack>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        Nenhuma rotina de medicamento ativa cadastrada.
+                      </Text>
+                    )}
+                  </Card>
+
+                  <Card>
+                    <Title order={3} size="h4" mb="sm">
+                      4. Registros Cronológicos ({reportRecords.length})
+                    </Title>
+                    {reportRecords.length > 0 ? (
+                      <Box style={{ overflowX: 'auto' }}>
+                        <table className="report-table">
+                          <thead>
+                            <tr>
+                              <th>Data / Hora</th>
+                              <th>Categoria</th>
+                              <th>Detalhes</th>
+                              <th>Observações</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {reportRecords.slice(0, 120).map((r) => (
+                              <tr key={r.id}>
+                                <td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+                                  {new Date(r.at).toLocaleString('pt-BR', {
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    year: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </td>
+                                <td>{categories[r.kind].label}</td>
+                                <td>{describe(r)}</td>
+                                <td>{r.data.notes || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </Box>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        Nenhum registro no período selecionado.
+                      </Text>
+                    )}
+                  </Card>
+                </>
               ) : view === 'sync' ? (
                 <>
                   <Box>
                     <Title order={2} size="h3">
-                      Sincronização entre Dispositivos
+                      Sincronização e Aparência
                     </Title>
                     <Text size="sm" c="dimmed">
-                      Armazenamento local em IndexedDB com sincronização particionada por mês direto no
-                      repositório Git.
+                      Personalize as cores do aplicativo e configure a sincronização particionada no Git.
                     </Text>
                   </Box>
+
+                  <Card>
+                    <Group gap="xs" mb={4}>
+                      <Palette size={18} />
+                      <Title order={3} size="h4">
+                        Aparência e Cores
+                      </Title>
+                    </Group>
+                    <Text size="sm" c="dimmed" mb="md">
+                      Escolha a cor principal e o modo claro ou escuro (salvo apenas neste dispositivo).
+                    </Text>
+
+                    <Stack gap="md">
+                      <Box>
+                        <Text size="xs" fw={600} c="dimmed" mb={8}>
+                          Cor principal
+                        </Text>
+                        <Group gap="sm" wrap="wrap">
+                          {ACCENT_OPTIONS.map((opt) => (
+                            <Button
+                              key={opt.key}
+                              variant={prefs.accent === opt.key ? 'filled' : 'default'}
+                              size="xs"
+                              leftSection={<ColorSwatch color={opt.hex} size={14} />}
+                              onClick={() => updatePrefs({ accent: opt.key })}
+                            >
+                              {opt.label}
+                            </Button>
+                          ))}
+                        </Group>
+                      </Box>
+
+                      <Box>
+                        <Text size="xs" fw={600} c="dimmed" mb={8}>
+                          Tema
+                        </Text>
+                        <SegmentedControl
+                          value={prefs.colorScheme}
+                          onChange={(val) => updatePrefs({ colorScheme: val as 'light' | 'dark' })}
+                          data={[
+                            {
+                              value: 'light',
+                              label: (
+                                <Group gap={6} justify="center">
+                                  <Sun size={14} />
+                                  <span>Claro</span>
+                                </Group>
+                              ),
+                            },
+                            {
+                              value: 'dark',
+                              label: (
+                                <Group gap={6} justify="center">
+                                  <Moon size={14} />
+                                  <span>Escuro</span>
+                                </Group>
+                              ),
+                            },
+                          ]}
+                        />
+                      </Box>
+                    </Stack>
+                  </Card>
 
                   <Card>
                     <Title order={3} size="h4" mb={4}>
@@ -1378,6 +1810,40 @@ function App() {
                       </Button>
                     )}
                   </Group>
+
+                  {view === 'pressure' && pressureSeries.length >= 2 && (
+                    <Card>
+                      <Group justify="space-between" mb="xs" wrap="wrap" gap="xs">
+                        <Title order={3} size="h4">
+                          Mapa de pressão arterial (mmHg)
+                        </Title>
+                        <Badge variant="light" color="blue" size="sm">
+                          Referência: 120/80 mmHg
+                        </Badge>
+                      </Group>
+                      <PressureTrendChart points={pressureSeries} />
+                    </Card>
+                  )}
+
+                  {view === 'glucose' && glucoseSeries.length >= 2 && (
+                    <Card>
+                      <Group justify="space-between" mb="xs" wrap="wrap" gap="xs">
+                        <Title order={3} size="h4">
+                          Tendência de glicemia (mg/dL)
+                        </Title>
+                        <Badge variant="light" color="teal" size="sm">
+                          Faixa-alvo: 70–180 mg/dL
+                        </Badge>
+                      </Group>
+                      <AccessibleSparkline
+                        points={glucoseSeries}
+                        unit="mg/dL"
+                        accentHex={accentHex}
+                        targetMin={70}
+                        targetMax={180}
+                      />
+                    </Card>
+                  )}
 
                   <Card>
                     <SimpleGrid cols={{ base: 1, sm: view === 'history' ? 3 : 2 }} spacing="sm" mb="md">
@@ -1590,15 +2056,21 @@ function App() {
 function AccessibleSparkline({
   points,
   unit,
+  accentHex = '#007862',
+  targetMin,
+  targetMax,
 }: {
   points: { label: string; value: number }[];
   unit: string;
+  accentHex?: string;
+  targetMin?: number;
+  targetMax?: number;
 }) {
   const rawMin = Math.min(...points.map((p) => p.value));
   const rawMax = Math.max(...points.map((p) => p.value));
   const padVal = Math.max(5, Math.round((rawMax - rawMin) * 0.15));
-  const yMin = Math.max(0, Math.floor((rawMin - padVal) / 5) * 5);
-  const yMax = Math.ceil((rawMax + padVal) / 5) * 5;
+  const yMin = Math.max(0, Math.floor((Math.min(rawMin, targetMin ?? rawMin) - padVal) / 5) * 5);
+  const yMax = Math.ceil((Math.max(rawMax, targetMax ?? rawMax) + padVal) / 5) * 5;
   const span = yMax - yMin || 10;
 
   const w = 640;
@@ -1610,6 +2082,8 @@ function AccessibleSparkline({
   const chartW = w - padLeft - padRight;
   const chartH = h - padTop - padBottom;
 
+  const yOf = (v: number) => padTop + chartH - ((v - yMin) / span) * chartH;
+
   const tickCount = 4;
   const yTicks = Array.from({ length: tickCount + 1 }, (_, i) => {
     const val = Math.round(yMin + (span * i) / tickCount);
@@ -1619,7 +2093,7 @@ function AccessibleSparkline({
 
   const coords = points.map((p, i) => {
     const x = padLeft + (i / Math.max(points.length - 1, 1)) * chartW;
-    const y = padTop + chartH - ((p.value - yMin) / span) * chartH;
+    const y = yOf(p.value);
     return { ...p, x, y };
   });
 
@@ -1641,6 +2115,17 @@ function AccessibleSparkline({
         aria-label={`Gráfico de tendência de ${points.length} medições, mínimo ${rawMin} ${unit} e máximo ${rawMax} ${unit}`}
         style={{ width: '100%', maxHeight: 210, display: 'block' }}
       >
+        {/* Faixa-alvo Nightscout (70-180 mg/dL) */}
+        {targetMin !== undefined && targetMax !== undefined && (
+          <rect
+            x={padLeft}
+            y={yOf(targetMax)}
+            width={chartW}
+            height={Math.max(0, yOf(targetMin) - yOf(targetMax))}
+            fill="rgba(16, 185, 129, 0.10)"
+          />
+        )}
+
         {/* Grade horizontal e índices do eixo Y */}
         {yTicks.map((t, idx) => (
           <g key={idx}>
@@ -1649,7 +2134,8 @@ function AccessibleSparkline({
               y1={t.y}
               x2={w - padRight}
               y2={t.y}
-              stroke="#e2e8f0"
+              stroke="#cbd5e1"
+              strokeOpacity="0.6"
               strokeWidth="1"
               strokeDasharray={idx === 0 ? undefined : '4 4'}
             />
@@ -1667,13 +2153,13 @@ function AccessibleSparkline({
         ))}
 
         {/* Área suave sob a linha */}
-        {areaPath && <path d={areaPath} fill="rgba(0, 120, 98, 0.08)" />}
+        {areaPath && <path d={areaPath} fill={accentHex} fillOpacity="0.09" />}
 
         {/* Linha principal */}
         <path
           d={linePath}
           fill="none"
-          stroke="#007862"
+          stroke={accentHex}
           strokeWidth="2.5"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -1682,7 +2168,7 @@ function AccessibleSparkline({
         {/* Pontos e rótulos do eixo X */}
         {coords.map((c, i) => (
           <g key={i}>
-            <circle cx={c.x} cy={c.y} r="4.5" fill="#007862" stroke="#ffffff" strokeWidth="2">
+            <circle cx={c.x} cy={c.y} r="4.5" fill={accentHex} stroke="#ffffff" strokeWidth="2">
               <title>
                 {c.label}: {c.value} {unit}
               </title>
@@ -1706,6 +2192,158 @@ function AccessibleSparkline({
         Mín: <strong>{rawMin} {unit}</strong> · Máx: <strong>{rawMax} {unit}</strong> · Última:{' '}
         <strong>{points[points.length - 1].value} {unit}</strong> ({points[points.length - 1].label})
       </Text>
+    </Box>
+  );
+}
+
+function PressureTrendChart({
+  points,
+}: {
+  points: { label: string; systolic: number; diastolic: number; pulse?: number }[];
+}) {
+  const allVals = points.flatMap((p) => [p.systolic, p.diastolic]);
+  const yMin = Math.max(40, Math.floor((Math.min(...allVals, 75) - 10) / 10) * 10);
+  const yMax = Math.ceil((Math.max(...allVals, 130) + 10) / 10) * 10;
+  const span = yMax - yMin || 40;
+
+  const w = 640;
+  const h = 200;
+  const padLeft = 46;
+  const padRight = 18;
+  const padTop = 16;
+  const padBottom = 30;
+  const chartW = w - padLeft - padRight;
+  const chartH = h - padTop - padBottom;
+
+  const yOf = (v: number) => padTop + chartH - ((v - yMin) / span) * chartH;
+
+  const tickCount = 4;
+  const yTicks = Array.from({ length: tickCount + 1 }, (_, i) => {
+    const val = Math.round(yMin + (span * i) / tickCount);
+    return { val, y: yOf(val) };
+  });
+
+  const coords = points.map((p, i) => ({
+    ...p,
+    x: padLeft + (i / Math.max(points.length - 1, 1)) * chartW,
+    ySys: yOf(p.systolic),
+    yDia: yOf(p.diastolic),
+  }));
+
+  const sysPath = coords
+    .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.ySys.toFixed(1)}`)
+    .join(' ');
+  const diaPath = coords
+    .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yDia.toFixed(1)}`)
+    .join(' ');
+
+  const labelStep = Math.max(1, Math.ceil(points.length / 6));
+  const last = points[points.length - 1];
+
+  return (
+    <Box>
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        role="img"
+        aria-label={`Mapa de pressão arterial com ${points.length} medições, última ${last.systolic}/${last.diastolic} mmHg`}
+        style={{ width: '100%', maxHeight: 220, display: 'block' }}
+      >
+        {/* Grade horizontal e índices */}
+        {yTicks.map((t, idx) => (
+          <g key={idx}>
+            <line
+              x1={padLeft}
+              y1={t.y}
+              x2={w - padRight}
+              y2={t.y}
+              stroke="#cbd5e1"
+              strokeOpacity="0.6"
+              strokeWidth="1"
+              strokeDasharray={idx === 0 ? undefined : '4 4'}
+            />
+            <text
+              x={padLeft - 8}
+              y={t.y + 4}
+              textAnchor="end"
+              fontSize="11"
+              fill="#64748b"
+              style={{ fontVariantNumeric: 'tabular-nums' }}
+            >
+              {t.val}
+            </text>
+          </g>
+        ))}
+
+        {/* Linhas sutis de referência 120 e 80 mmHg */}
+        <line
+          x1={padLeft}
+          y1={yOf(120)}
+          x2={w - padRight}
+          y2={yOf(120)}
+          stroke="#2563eb"
+          strokeOpacity="0.25"
+          strokeDasharray="6 4"
+        />
+        <line
+          x1={padLeft}
+          y1={yOf(80)}
+          x2={w - padRight}
+          y2={yOf(80)}
+          stroke="#0d9488"
+          strokeOpacity="0.25"
+          strokeDasharray="6 4"
+        />
+
+        {/* Linhas Sistólica e Diastólica */}
+        <path d={sysPath} fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+        <path d={diaPath} fill="none" stroke="#0d9488" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+
+        {/* Pontos e eixo X */}
+        {coords.map((c, i) => (
+          <g key={i}>
+            <line x1={c.x} y1={c.ySys} x2={c.x} y2={c.yDia} stroke="#94a3b8" strokeOpacity="0.35" strokeWidth="1.5" />
+            <circle cx={c.x} cy={c.ySys} r="4.5" fill="#2563eb" stroke="#ffffff" strokeWidth="2">
+              <title>
+                {c.label}: {c.systolic}/{c.diastolic} mmHg{c.pulse ? ` · Pulso ${c.pulse} bpm` : ''}
+              </title>
+            </circle>
+            <circle cx={c.x} cy={c.yDia} r="4.5" fill="#0d9488" stroke="#ffffff" strokeWidth="2">
+              <title>
+                {c.label}: {c.systolic}/{c.diastolic} mmHg{c.pulse ? ` · Pulso ${c.pulse} bpm` : ''}
+              </title>
+            </circle>
+            {(i % labelStep === 0 || i === coords.length - 1) && (
+              <text
+                x={c.x}
+                y={h - 8}
+                textAnchor="middle"
+                fontSize="11"
+                fill="#64748b"
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {c.label}
+              </text>
+            )}
+          </g>
+        ))}
+      </svg>
+
+      <Group justify="space-between" mt={6} wrap="wrap" gap="xs">
+        <Group gap="md">
+          <Group gap={6}>
+            <ColorSwatch color="#2563eb" size={10} />
+            <Text size="xs" c="dimmed">Sistólica</Text>
+          </Group>
+          <Group gap={6}>
+            <ColorSwatch color="#0d9488" size={10} />
+            <Text size="xs" c="dimmed">Diastólica</Text>
+          </Group>
+        </Group>
+        <Text size="xs" c="dimmed" className="tabular-nums">
+          Última: <strong>{last.systolic}/{last.diastolic} mmHg</strong>
+          {last.pulse ? ` · ${last.pulse} bpm` : ''} ({last.label})
+        </Text>
+      </Group>
     </Box>
   );
 }
