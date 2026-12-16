@@ -1,5 +1,9 @@
 # Estado do projeto
 
+## Entrada direta solicitada pelo usuário
+
+A entrada padrão usa o aplicativo local existente, sem sessão nem configuração Supabase. Os dados ficam no armazenamento do navegador; outros dispositivos não recebem alterações automaticamente. JSON permite transferência manual. Uma configuração antiga de Gist não é reconectada automaticamente. A implementação Supabase permanece apenas como alternativa experimental, acessível com `VITE_USE_SUPABASE=true`; os testes de navegador anteriores usam essa alternativa e não comprovam a entrada local. A versão local possui funcionalidades e garantias diferentes das descritas abaixo, incluindo lembretes apenas com a página aberta e ausência de sincronização transacional entre dispositivos. A publicação e o serviço compartilhado continuam pendentes.
+
 A implementação está incompleta e não deve receber dados reais. A especificação integral é a fonte de verdade; CONTEXTO-OPERACIONAL.md resume as regras permanentes.
 
 ## Implementado nesta etapa
