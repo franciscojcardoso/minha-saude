@@ -1587,38 +1587,116 @@ function AccessibleSparkline({
   points: { label: string; value: number }[];
   unit: string;
 }) {
-  const min = Math.min(...points.map((p) => p.value));
-  const max = Math.max(...points.map((p) => p.value));
-  const span = max - min || 1;
-  const w = 520;
-  const h = 110;
-  const pad = 16;
+  const rawMin = Math.min(...points.map((p) => p.value));
+  const rawMax = Math.max(...points.map((p) => p.value));
+  const padVal = Math.max(5, Math.round((rawMax - rawMin) * 0.15));
+  const yMin = Math.max(0, Math.floor((rawMin - padVal) / 5) * 5);
+  const yMax = Math.ceil((rawMax + padVal) / 5) * 5;
+  const span = yMax - yMin || 10;
+
+  const w = 640;
+  const h = 190;
+  const padLeft = 46;
+  const padRight = 18;
+  const padTop = 16;
+  const padBottom = 30;
+  const chartW = w - padLeft - padRight;
+  const chartH = h - padTop - padBottom;
+
+  const tickCount = 4;
+  const yTicks = Array.from({ length: tickCount + 1 }, (_, i) => {
+    const val = Math.round(yMin + (span * i) / tickCount);
+    const y = padTop + chartH - (i / tickCount) * chartH;
+    return { val, y };
+  });
+
   const coords = points.map((p, i) => {
-    const x = pad + (i / Math.max(points.length - 1, 1)) * (w - pad * 2);
-    const y = h - pad - ((p.value - min) / span) * (h - pad * 2);
+    const x = padLeft + (i / Math.max(points.length - 1, 1)) * chartW;
+    const y = padTop + chartH - ((p.value - yMin) / span) * chartH;
     return { ...p, x, y };
   });
-  const path = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+
+  const linePath = coords
+    .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+    .join(' ');
+  const areaPath =
+    coords.length >= 2
+      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padTop + chartH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padTop + chartH).toFixed(1)} Z`
+      : '';
+
+  const labelStep = Math.max(1, Math.ceil(points.length / 6));
 
   return (
     <Box>
       <svg
         viewBox={`0 0 ${w} ${h}`}
         role="img"
-        aria-label={`Gráfico de tendência de ${points.length} medições, mínimo ${min} ${unit} e máximo ${max} ${unit}`}
-        style={{ width: '100%', maxHeight: 120, display: 'block' }}
+        aria-label={`Gráfico de tendência de ${points.length} medições, mínimo ${rawMin} ${unit} e máximo ${rawMax} ${unit}`}
+        style={{ width: '100%', maxHeight: 210, display: 'block' }}
       >
-        <path d={path} fill="none" stroke="#007862" strokeWidth="2.5" strokeLinecap="round" />
+        {/* Grade horizontal e índices do eixo Y */}
+        {yTicks.map((t, idx) => (
+          <g key={idx}>
+            <line
+              x1={padLeft}
+              y1={t.y}
+              x2={w - padRight}
+              y2={t.y}
+              stroke="#e2e8f0"
+              strokeWidth="1"
+              strokeDasharray={idx === 0 ? undefined : '4 4'}
+            />
+            <text
+              x={padLeft - 8}
+              y={t.y + 4}
+              textAnchor="end"
+              fontSize="11"
+              fill="#64748b"
+              style={{ fontVariantNumeric: 'tabular-nums' }}
+            >
+              {t.val}
+            </text>
+          </g>
+        ))}
+
+        {/* Área suave sob a linha */}
+        {areaPath && <path d={areaPath} fill="rgba(0, 120, 98, 0.08)" />}
+
+        {/* Linha principal */}
+        <path
+          d={linePath}
+          fill="none"
+          stroke="#007862"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+
+        {/* Pontos e rótulos do eixo X */}
         {coords.map((c, i) => (
-          <circle key={i} cx={c.x} cy={c.y} r="4" fill="#007862">
-            <title>
-              {c.label}: {c.value} {unit}
-            </title>
-          </circle>
+          <g key={i}>
+            <circle cx={c.x} cy={c.y} r="4.5" fill="#007862" stroke="#ffffff" strokeWidth="2">
+              <title>
+                {c.label}: {c.value} {unit}
+              </title>
+            </circle>
+            {(i % labelStep === 0 || i === coords.length - 1) && (
+              <text
+                x={c.x}
+                y={h - 8}
+                textAnchor="middle"
+                fontSize="11"
+                fill="#64748b"
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {c.label}
+              </text>
+            )}
+          </g>
         ))}
       </svg>
       <Text size="xs" c="dimmed" mt={6} className="tabular-nums">
-        Mín: <strong>{min} {unit}</strong> · Máx: <strong>{max} {unit}</strong> · Última:{' '}
+        Mín: <strong>{rawMin} {unit}</strong> · Máx: <strong>{rawMax} {unit}</strong> · Última:{' '}
         <strong>{points[points.length - 1].value} {unit}</strong> ({points[points.length - 1].label})
       </Text>
     </Box>
