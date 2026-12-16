@@ -299,7 +299,8 @@ function App() {
   const saveRecord = (e: React.FormEvent) => {
     e.preventDefault();
     const iso = new Date().toISOString();
-    const atIso = new Date(at).toISOString();
+    const parsedAt = new Date(at);
+    const atIso = Number.isNaN(parsedAt.getTime()) ? iso : parsedAt.toISOString();
     let nextRecords: RecordItem[];
     if (editing) {
       nextRecords = store.records.map((r) =>
@@ -1464,7 +1465,10 @@ function App() {
                   type={f.type || 'text'}
                   required={f.required}
                   value={data[f.key] ?? ''}
-                  onChange={(e) => setData((prev) => ({ ...prev, [f.key]: e.currentTarget.value }))}
+                  onChange={(e) => {
+                    const val = e.currentTarget.value;
+                    setData((prev) => ({ ...prev, [f.key]: val }));
+                  }}
                 />
               )
             )}
@@ -1473,7 +1477,10 @@ function App() {
               label="Observações"
               minRows={2}
               value={data.notes ?? ''}
-              onChange={(e) => setData((prev) => ({ ...prev, notes: e.currentTarget.value }))}
+              onChange={(e) => {
+                const val = e.currentTarget.value;
+                setData((prev) => ({ ...prev, notes: val }));
+              }}
             />
 
             <Group justify="flex-end" mt="sm">
