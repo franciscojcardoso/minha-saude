@@ -6,6 +6,8 @@ import {
   confirmDoseAtomic,
   mergeStores,
   generateIcsForSchedules,
+  partitionStoreByMonth,
+  assembleStoreFromPartitions,
   type MedicationSchedule,
 } from './domain';
 
@@ -74,5 +76,27 @@ describe('regras de registros', () => {
     expect(ics).toContain('BEGIN:VCALENDAR');
     expect(ics).toContain('TZID=America/Fortaleza');
     expect(ics).toContain('SUMMARY:Medicamento: Vitamina D (1 gota)');
+  });
+
+  it('particiona e remonta o store por mês (YYYY-MM) sem perda de dados', () => {
+    const store = createEmptyStore();
+    store.records = [
+      { id: 'r1', kind: 'glucose', at: '2026-11-28T12:00:00Z', updatedAt: '2026-11-28T12:00:00Z', data: { value: '98', context: 'Em jejum' } },
+      { id: 'r2', kind: 'pressure', at: '2026-12-16T10:00:00Z', updatedAt: '2026-12-16T10:00:00Z', data: { systolic: '120', diastolic: '80' } },
+    ];
+    store.schedules = [
+      { id: 's1', name: 'Vitamina D', dose: '1 gota', times: ['08:00'], active: true, updatedAt: '2026-12-01T00:00:00Z' },
+    ];
+    store.deletedIds = { old_1: '2026-12-02T00:00:00Z' };
+
+    const { meta, months } = partitionStoreByMonth(store);
+    expect(meta.months).toEqual(['2026-11', '2026-12']);
+    expect(months['2026-11'].records.map((r) => r.id)).toEqual(['r1']);
+    expect(months['2026-12'].records.map((r) => r.id)).toEqual(['r2']);
+
+    const rebuilt = assembleStoreFromPartitions(meta, months);
+    expect(rebuilt.records.map((r) => r.id)).toEqual(['r2', 'r1']);
+    expect(rebuilt.schedules).toHaveLength(1);
+    expect(rebuilt.deletedIds).toEqual({ old_1: '2026-12-02T00:00:00Z' });
   });
 });

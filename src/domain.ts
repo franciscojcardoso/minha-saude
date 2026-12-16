@@ -369,3 +369,107 @@ export function generateIcsForSchedules(schedules: MedicationSchedule[]): string
   lines.push('END:VCALENDAR');
   return lines.join('\r\n');
 }
+
+export type MetaPartition = {
+  version: 1;
+  updatedAt: string;
+  months: string[];
+  schedules: MedicationSchedule[];
+  documents: HealthDocument[];
+  deletedIds: Record<string, string>;
+};
+
+export type MonthlyPartition = {
+  version: 1;
+  month: string; // YYYY-MM em America/Fortaleza
+  updatedAt: string;
+  records: RecordItem[];
+  confirmations: MedicationConfirmation[];
+};
+
+/** Extrai YYYY-MM no fuso America/Fortaleza a partir de uma data ISO ou YYYY-MM-DD. */
+export function getMonthKey(isoOrDateKey: string): string {
+  if (/^\d{4}-\d{2}/.test(isoOrDateKey) && isoOrDateKey.length <= 10) {
+    return isoOrDateKey.slice(0, 7);
+  }
+  const d = new Date(isoOrDateKey);
+  if (Number.isNaN(d.getTime())) {
+    return getFortalezaDateKey().slice(0, 7);
+  }
+  return getFortalezaDateKey(d).slice(0, 7);
+}
+
+/** Particiona um AppStore em meta.json + arquivos mensais (YYYY-MM.json). */
+export function partitionStoreByMonth(store: AppStore): {
+  meta: MetaPartition;
+  months: Record<string, MonthlyPartition>;
+} {
+  const months: Record<string, MonthlyPartition> = {};
+
+  const ensureMonth = (monthKey: string): MonthlyPartition => {
+    if (!months[monthKey]) {
+      months[monthKey] = {
+        version: 1,
+        month: monthKey,
+        updatedAt: store.updatedAt,
+        records: [],
+        confirmations: [],
+      };
+    }
+    return months[monthKey];
+  };
+
+  for (const r of store.records) {
+    const key = getMonthKey(r.at);
+    ensureMonth(key).records.push(r);
+  }
+
+  for (const c of store.confirmations) {
+    const key = getMonthKey(c.dateKey || c.confirmedAt);
+    ensureMonth(key).confirmations.push(c);
+  }
+
+  const monthKeys = Object.keys(months).sort();
+  for (const key of monthKeys) {
+    months[key].records.sort((a, b) => b.at.localeCompare(a.at));
+    months[key].confirmations.sort((a, b) => b.confirmedAt.localeCompare(a.confirmedAt));
+  }
+
+  const meta: MetaPartition = {
+    version: 1,
+    updatedAt: store.updatedAt,
+    months: monthKeys,
+    schedules: [...store.schedules].sort((a, b) => a.id.localeCompare(b.id)),
+    documents: [...store.documents].sort((a, b) => b.date.localeCompare(a.date)),
+    deletedIds: store.deletedIds || {},
+  };
+
+  return { meta, months };
+}
+
+/** Reconstrói um AppStore a partir do meta.json e das partições mensais. */
+export function assembleStoreFromPartitions(
+  meta: Partial<MetaPartition>,
+  partitions: Record<string, Partial<MonthlyPartition>>
+): AppStore {
+  const records: RecordItem[] = [];
+  const confirmations: MedicationConfirmation[] = [];
+
+  for (const part of Object.values(partitions)) {
+    if (Array.isArray(part.records)) records.push(...part.records);
+    if (Array.isArray(part.confirmations)) confirmations.push(...part.confirmations);
+  }
+
+  records.sort((a, b) => b.at.localeCompare(a.at));
+  confirmations.sort((a, b) => b.confirmedAt.localeCompare(a.confirmedAt));
+
+  return {
+    version: 1,
+    updatedAt: meta.updatedAt || new Date().toISOString(),
+    records,
+    schedules: Array.isArray(meta.schedules) ? meta.schedules : [],
+    confirmations,
+    documents: Array.isArray(meta.documents) ? meta.documents : [],
+    deletedIds: meta.deletedIds && typeof meta.deletedIds === 'object' ? meta.deletedIds : {},
+  };
+}

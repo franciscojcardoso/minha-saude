@@ -29,6 +29,7 @@ import {
   describe,
   inPeriod,
   newId,
+  createEmptyStore,
   getFortalezaDateKey,
   getFortalezaHHMM,
   makeConfirmationKey,
@@ -43,12 +44,11 @@ import {
 import {
   loadLocalStore,
   saveLocalStore,
-  loadGistConfig,
-  saveGistConfig,
-  createPrivateGist,
-  syncWithGitHubGist,
+  loadGitConfig,
+  saveGitConfig,
+  syncWithGitRepo,
   parseImportedJson,
-  type GistSyncConfig,
+  type GitRepoSyncConfig,
 } from './storage';
 import './style.css';
 
@@ -72,7 +72,7 @@ const viewLabel = (v: View) =>
       : v === 'history'
         ? 'Histórico completo'
         : v === 'sync'
-          ? 'Sincronização JSON'
+          ? 'Sincronização Git'
           : categories[v].label;
 
 function downloadFile(filename: string, content: string, mime = 'application/json') {
@@ -86,8 +86,8 @@ function downloadFile(filename: string, content: string, mime = 'application/jso
 }
 
 function App() {
-  const [store, setStore] = useState<AppStore>(() => loadLocalStore());
-  const [gistCfg, setGistCfg] = useState<GistSyncConfig>(() => loadGistConfig());
+  const [store, setStore] = useState<AppStore>(() => createEmptyStore());
+  const [gitCfg, setGitCfg] = useState<GitRepoSyncConfig>(() => loadGitConfig());
   const [view, setView] = useState<View>('dashboard');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -122,56 +122,69 @@ function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const notifiedKeysRef = useRef<Set<string>>(new Set());
+  const syncTimerRef = useRef<number | null>(null);
+
+  // Carrega dados locais do IndexedDB ao iniciar (com migração automática do localStorage)
+  useEffect(() => {
+    void loadLocalStore().then((loaded) => {
+      setStore(loaded);
+    });
+  }, []);
 
   const persist = useCallback(
     (next: AppStore, autoSync = true) => {
       setStore(next);
-      saveLocalStore(next);
-      if (autoSync && gistCfg.token && gistCfg.gistId) {
-        void syncWithGitHubGist(gistCfg.token, gistCfg.gistId, next)
-          .then((merged) => {
-            setStore(merged);
-            const updatedCfg = { ...gistCfg, lastSyncAt: new Date().toISOString() };
-            setGistCfg(updatedCfg);
-            saveGistConfig(updatedCfg);
-          })
-          .catch(() => {
-            // Mantém salvo localmente se estiver offline
-          });
+      void saveLocalStore(next);
+      if (autoSync && gitCfg.token && gitCfg.owner && gitCfg.repo) {
+        if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = window.setTimeout(() => {
+          void syncWithGitRepo(gitCfg, next)
+            .then((res) => {
+              setStore(res.store);
+              const updatedCfg = { ...gitCfg, lastSyncAt: new Date().toISOString() };
+              setGitCfg(updatedCfg);
+              saveGitConfig(updatedCfg);
+            })
+            .catch(() => {
+              // Mantém salvo no IndexedDB se estiver offline
+            });
+        }, 800);
       }
     },
-    [gistCfg]
+    [gitCfg]
   );
 
   const handleManualSync = useCallback(async () => {
-    if (!gistCfg.token || !gistCfg.gistId) {
+    if (!gitCfg.token || !gitCfg.owner || !gitCfg.repo) {
       setView('sync');
-      setMessage('Configure o GitHub Gist privado ou exporte seu JSON para sincronizar entre dispositivos.');
+      setMessage('Configure o Token do GitHub para sincronizar os arquivos mensais em data/ no repositório.');
       return;
     }
     setSyncing(true);
     setError('');
     try {
-      const merged = await syncWithGitHubGist(gistCfg.token, gistCfg.gistId, store);
-      setStore(merged);
-      const updatedCfg = { ...gistCfg, lastSyncAt: new Date().toISOString() };
-      setGistCfg(updatedCfg);
-      saveGistConfig(updatedCfg);
-      setMessage('Sincronização com GitHub Gist privado concluída.');
+      const res = await syncWithGitRepo(gitCfg, store);
+      setStore(res.store);
+      const updatedCfg = { ...gitCfg, lastSyncAt: new Date().toISOString() };
+      setGitCfg(updatedCfg);
+      saveGitConfig(updatedCfg);
+      setMessage(
+        `Sincronização Git concluída (${res.pulledFiles} baixado(s), ${res.pushedFiles} enviado(s), ${res.totalMonths} mês(es)).`
+      );
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Erro ao sincronizar.');
+      setError(e instanceof Error ? e.message : 'Erro ao sincronizar com o GitHub.');
     } finally {
       setSyncing(false);
     }
-  }, [gistCfg, store]);
+  }, [gitCfg, store]);
 
-  // Sincroniza ao abrir / focar se configurado
+  // Sincroniza ao focar a janela se configurado
   useEffect(() => {
-    if (!gistCfg.token || !gistCfg.gistId) return;
+    if (!gitCfg.token || !gitCfg.owner || !gitCfg.repo) return;
     const onFocus = () => void handleManualSync();
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [gistCfg.token, gistCfg.gistId, handleManualSync]);
+  }, [gitCfg.token, gitCfg.owner, gitCfg.repo, handleManualSync]);
 
   // Lembretes locais (Notification API) em America/Fortaleza enquanto o painel estiver aberto
   useEffect(() => {
@@ -347,30 +360,6 @@ function App() {
     }
   };
 
-  const handleCreateGist = async () => {
-    if (!gistCfg.token.trim()) {
-      setError('Cole primeiro seu GitHub Personal Access Token (apenas permissão gist).');
-      return;
-    }
-    setSyncing(true);
-    setError('');
-    try {
-      const id = await createPrivateGist(gistCfg.token, store);
-      const nextCfg: GistSyncConfig = {
-        token: gistCfg.token.trim(),
-        gistId: id,
-        lastSyncAt: new Date().toISOString(),
-      };
-      setGistCfg(nextCfg);
-      saveGistConfig(nextCfg);
-      setMessage(`Gist privado criado (${id})! Use o mesmo Token + ID em outros dispositivos para sincronizar.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao criar Gist.');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const requestNotifications = async () => {
     if (typeof Notification === 'undefined') {
       setError('Este navegador não suporta notificações locais. Use a exportação .ics para alarmes no calendário.');
@@ -450,7 +439,7 @@ function App() {
             </span>
             <div>
               <strong>Minha Saúde</strong>
-              <small>Diário pessoal (JSON)</small>
+              <small>IndexedDB + Git</small>
             </div>
             <button className="mobile icon" aria-label="Fechar menu" onClick={() => setMenu(false)}>
               <X />
@@ -516,14 +505,14 @@ function App() {
               }}
             >
               <Cloud />
-              Sincronização JSON
+              Sincronização Git
             </button>
           </nav>
 
           <div className="sidebar-foot">
-            <strong>Sem Supabase · 100% Gratuito</strong>
+            <strong>Sem login · IndexedDB + Git</strong>
             <small>
-              {gistCfg.gistId ? 'Gist privado conectado' : 'Modo local (localStorage + JSON)'}
+              {gitCfg.token ? `${gitCfg.owner}/${gitCfg.repo} (${gitCfg.branch})` : 'Modo local (IndexedDB)'}
             </small>
             <p>
               Acompanhamento pessoal. Não substitui orientação médica, diagnóstico ou ajuste de
@@ -755,53 +744,74 @@ function App() {
                 </section>
 
                 <section className="card section">
-                  <h2>2. Sincronização Automática na Nuvem via GitHub Gist Privado (Gratuito)</h2>
+                  <h2>2. Sincronização Automática no Repositório Git (Particionada por Mês)</h2>
                   <p>
-                    Usa sua própria conta do GitHub para salvar um arquivo JSON{' '}
-                    <strong>secreto (privado)</strong> fora do repositório público. Seu token fica
-                    salvo apenas neste navegador.
+                    Salva seus dados diretamente na pasta <code>data/</code> do repositório (
+                    <code>data/meta.json</code> e <code>data/records/AAAA-MM.json</code>). Cada
+                    atualização envia apenas o arquivo do mês alterado — rápido, leve e escalável.
                   </p>
                   <label style={{ marginTop: 14 }}>
-                    GitHub Personal Access Token (apenas escopo <code>gist</code>)
+                    Proprietário (usuário GitHub)
                     <input
-                      type="password"
-                      value={gistCfg.token}
-                      placeholder="ghp_... ou github_pat_..."
+                      type="text"
+                      value={gitCfg.owner}
+                      placeholder="franciscojcardoso"
                       onChange={(e) => {
-                        const next = { ...gistCfg, token: e.target.value };
-                        setGistCfg(next);
-                        saveGistConfig(next);
+                        const next = { ...gitCfg, owner: e.target.value };
+                        setGitCfg(next);
+                        saveGitConfig(next);
                       }}
                     />
                   </label>
                   <label>
-                    ID do Gist Privado (deixe vazio e clique em "Criar Gist Privado" na 1ª vez)
+                    Repositório
                     <input
                       type="text"
-                      value={gistCfg.gistId}
-                      placeholder="Ex: a1b2c3d4e5f6..."
+                      value={gitCfg.repo}
+                      placeholder="minha-saude"
                       onChange={(e) => {
-                        const next = { ...gistCfg, gistId: e.target.value };
-                        setGistCfg(next);
-                        saveGistConfig(next);
+                        const next = { ...gitCfg, repo: e.target.value };
+                        setGitCfg(next);
+                        saveGitConfig(next);
                       }}
                     />
                   </label>
-                  {gistCfg.lastSyncAt && (
+                  <label>
+                    Branch
+                    <input
+                      type="text"
+                      value={gitCfg.branch}
+                      placeholder="main"
+                      onChange={(e) => {
+                        const next = { ...gitCfg, branch: e.target.value };
+                        setGitCfg(next);
+                        saveGitConfig(next);
+                      }}
+                    />
+                  </label>
+                  <label>
+                    GitHub Fine-Grained Token (permissão <code>Contents: Read and write</code> neste
+                    repo)
+                    <input
+                      type="password"
+                      value={gitCfg.token}
+                      placeholder="github_pat_..."
+                      onChange={(e) => {
+                        const next = { ...gitCfg, token: e.target.value };
+                        setGitCfg(next);
+                        saveGitConfig(next);
+                      }}
+                    />
+                  </label>
+                  {gitCfg.lastSyncAt && (
                     <p>
                       Última sincronização:{' '}
-                      <strong>{new Date(gistCfg.lastSyncAt).toLocaleString('pt-BR')}</strong>
+                      <strong>{new Date(gitCfg.lastSyncAt).toLocaleString('pt-BR')}</strong>
                     </p>
                   )}
                   <div className="quick" style={{ marginTop: 12 }}>
-                    {!gistCfg.gistId && (
-                      <button disabled={syncing} onClick={() => void handleCreateGist()}>
-                        <Cloud size={17} /> Criar Gist Privado
-                      </button>
-                    )}
                     <button
-                      className={gistCfg.gistId ? '' : 'secondary'}
-                      disabled={syncing || !gistCfg.gistId}
+                      disabled={syncing || !gitCfg.token}
                       onClick={() => void handleManualSync()}
                     >
                       <RefreshCw size={17} /> {syncing ? 'Sincronizando…' : 'Sincronizar agora'}

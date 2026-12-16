@@ -1,9 +1,15 @@
 # Estado do projeto
 
-Implementação inicial. A especificação integral está em MINHA-SAUDE-ESPECIFICACAO-CODEX.md.
+## Arquitetura atual (sem login · sem Supabase)
+- **Frontend:** React 19 + TypeScript strict + Vite, hospedado no GitHub Pages (`base: './'`).
+- **Armazenamento local:** IndexedDB (`minha_saude_db`) com migração automática única do `localStorage` legado.
+- **Sincronização multi-dispositivo:** arquivos JSON particionados por mês diretamente em `data/` no repositório Git (`data/meta.json` e `data/records/YYYY-MM.json`), sincronizados via GitHub Contents API com cache de SHA para baixar/enviar apenas arquivos modificados.
+- **Deploy GitHub Pages:** workflow `.github/workflows/deploy-pages.yml` configurado com `paths-ignore: ['data/**']` para que commits de medições não disparem rebuilds desnecessários.
 
-Entregue nesta etapa: shell responsivo, autenticação por link mágico do Supabase, CRUD de registros, painel básico e migração inicial de tabelas e políticas RLS. O banco é a fonte de verdade; atualizações são buscadas ao abrir, focar e após gravações.
-
-Ainda necessário antes de uso real: validação completa de campos no banco, testes de isolamento com duas contas e sem sessão, rotina/agenda de medicamentos e transações, notificações locais e Web Push com scheduler, ICS, documentos e validação de conteúdo, OCR/revisão, IA consentida, MCP autenticado, gráficos acessíveis, exportação/backup e restauração, testes ponta a ponta e revisão de segurança. Não use para dados de saúde até essas etapas e revisão de segurança estarem concluídas.
-
-Configuração futura: criar projeto Supabase, desativar cadastro público, autorizar conta, configurar URL de redirecionamento exata e aplicar migrações. Preencher .env local com URL e chave publicável; valores VITE são públicos. Hospedagem e serviços podem ter custos. A implantação não foi realizada. A instalação de dependências e a execução de build/testes estão pendentes: o registro npm não respondeu no ambiente e o cache não contém o cliente Supabase. O workflow requer package-lock.json gerado por npm install.
+## Funcionalidades entregues
+- Shell responsivo em pt-BR sem tela de login.
+- CRUD de registros de saúde (glicemia, pressão, consultas, exames, atividade física, medicamentos, bem-estar).
+- Agenda de medicamentos em `America/Fortaleza` com confirmação atômica/idempotente, notificações locais e exportação `.ics`.
+- Cadastro de resumos de documentos/laudos.
+- Exportação e importação manual de backup `.json` com merge determinístico.
+- Sincronização incremental no repositório Git (pasta `data/`).

@@ -2,6 +2,8 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'data/**'
   pull_request:
   workflow_dispatch:
 jobs:
